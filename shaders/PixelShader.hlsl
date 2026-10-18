@@ -18,26 +18,34 @@ struct PSInput {
 float4 main(PSInput input) : SV_TARGET {
     float3 norm = normalize(input.normal);
 
-    // Cube World Sun & Sky Lighting
+    // Directional sunlight vector
     float3 sunDir = normalize(-lightDir);
     float  ndotl  = max(dot(norm, sunDir), 0.0);
 
-    // Warm vibrant sunlight
+    // Cube World & Minecraft Directional Face Shading
+    // Gives every block orientation distinct brightness for instant 3D volume & depth
+    float faceShade = 1.0;
+    if (norm.y > 0.5) {
+        faceShade = 1.00; // Top face (+Y): fully lit by open sky
+    } else if (norm.y < -0.5) {
+        faceShade = 0.50; // Underside face (-Y): in deep shadow
+    } else if (abs(norm.z) > 0.5) {
+        faceShade = 0.82; // North / South faces
+    } else {
+        faceShade = 0.68; // East / West faces
+    }
+
+    // Warm vibrant sunlight (only on faces angled toward the sun)
     float3 sunColor = float3(1.0, 0.96, 0.88);
+    float3 directLight = sunColor * (ndotl * 0.85);
 
-    // Hemisphere sky & ground ambient
-    float3 skyColor    = float3(0.42, 0.60, 0.82); // Soft blue skylight
-    float3 groundColor = float3(0.20, 0.24, 0.20); // Subtle warm earth bounce
-    float3 ambient     = lerp(groundColor, skyColor, norm.y * 0.5 + 0.5);
+    // Cool skylight ambient for faces in shadow
+    float3 skyColor    = float3(0.42, 0.58, 0.78); // Cool blue sky shadow
+    float3 groundColor = float3(0.22, 0.22, 0.20); // Warm earth bounce
+    float3 ambient     = lerp(groundColor, skyColor, norm.y * 0.5 + 0.5) * 0.65;
 
-    // Direct diffuse + subtle wrap-around light for voxel faces
-    float3 diffuse = sunColor * (ndotl * 0.70);
-
-    // Vertex Ambient Occlusion (input.ao is in [0.45..1.0])
-    float aoFactor = input.ao;
-
-    // Combine lighting with stylized contrast
-    float3 totalLight = (ambient * 1.1 + diffuse) * aoFactor;
+    // Total light combines sun + ambient shadow, multiplied by face shading and vertex AO
+    float3 totalLight = (ambient + directLight) * faceShade * input.ao;
     float3 lit = input.color * totalLight;
 
     // Distance fog

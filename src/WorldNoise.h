@@ -125,24 +125,26 @@ struct WorldNoise {
 
         float r = std::abs(riverNoise.GetNoise(rwx, rwz));
 
-        constexpr float RIVER_VALLEY_WIDTH = 0.042f;
-        constexpr float RIVER_BED_WIDTH    = 0.015f;
-        constexpr float MAX_CARVE_DEPTH    = 2.2f; // Shallow carving: at most ~2 blocks deep
+        constexpr float RIVER_WIDTH     = 0.032f;
+        constexpr float MAX_CARVE_DEPTH = 2.4f; // Shallow carving: ~2.4 blocks deep
 
-        if (r < RIVER_VALLEY_WIDTH) {
-            float t = r / RIVER_VALLEY_WIDTH;
-            float smoothT = 0.5f * (1.0f - std::cos(t * 3.14159265f));
+        if (r < RIVER_WIDTH) {
+            float t = r / RIVER_WIDTH; // 0 at center, 1 at edge
+            // Smooth cosine profile: 1.0 at center, 0.0 at riverbank
+            float profile = 0.5f * (1.0f + std::cos(t * 3.14159265f));
 
             // Carve shallow bed into local terrain elevation
-            float carveDepth = (1.0f - smoothT) * MAX_CARVE_DEPTH;
+            float carveDepth = profile * MAX_CARVE_DEPTH;
             height = originalHeight - carveDepth;
 
-            if (r < RIVER_BED_WIDTH) {
-                riverFactor = 1.0f - (r / RIVER_BED_WIDTH);
-                // Water rests inside the shallow carved bed, ~0.8 blocks below terrain edge
-                float localRiverWater = originalHeight - 0.8f;
+            // Water surface level rests just ~0.4 blocks below the surrounding terrain surface
+            float localRiverWater = originalHeight - 0.4f;
+
+            // In Minecraft & Cube World, water completely fills all carved areas below the water line
+            if (localRiverWater > height) {
                 waterHeight = (std::max)(waterHeight, localRiverWater);
             }
+            riverFactor = profile;
         }
 
         return { height, waterHeight, riverFactor };
@@ -155,9 +157,14 @@ struct WorldNoise {
     }
 
     // Caves: Minecraft-style 3D noodle caves with natural climbable steps
-    // Includes 1 to 3 random entrance points per cluster that breach the surface
-    bool IsCave(float wx, float wy, float wz, float terrainHeight) const {
+    // Rare discrete cave systems with 1 to 2 surface entrance breaches per network
+    bool IsCave(float wx, float wy, float wz, float terrainHeight, float riverFactor = 0.0f) const {
         if (wy <= 1.0f) return false; // Bedrock protection
+
+        // Never puncture the ground beneath a river channel
+        if (riverFactor > 0.05f && wy >= terrainHeight - 6.0f) {
+            return false;
+        }
 
         // Depth control: do not allow caves to plunge into an inescapable abyss
         // Caves stay within climbable range (at most ~16 blocks below local terrain, and well above sea level base)
@@ -166,9 +173,9 @@ struct WorldNoise {
             return false;
         }
 
-        // Discrete cave clusters across the world
+        // Discrete cave clusters across the world - made much rarer (cluster threshold 0.50f)
         float cluster = caveMaskNoise.GetNoise(wx, wz);
-        if (cluster < 0.08f) {
+        if (cluster < 0.50f) {
             return false;
         }
 
@@ -178,7 +185,7 @@ struct WorldNoise {
         float c2 = caveNoise2.GetNoise(wx, wy * 1.6f, wz);
         float tunnelDist = c1 * c1 + c2 * c2;
 
-        constexpr float CAVE_RADIUS_SQ = 0.024f;
+        constexpr float CAVE_RADIUS_SQ = 0.018f;
         if (tunnelDist >= CAVE_RADIUS_SQ) {
             return false;
         }
@@ -189,9 +196,9 @@ struct WorldNoise {
         }
 
         // Surface Entrances:
-        // Controls random entrance points (1 to 3 per cluster) that reach outside to the surface
+        // Controls random entrance points (1 to 2 per cluster) that reach outside to the surface
         float ent = caveEntranceNoise.GetNoise(wx, wz);
-        if (ent > 0.18f) {
+        if (ent > 0.35f) {
             // Tunnel naturally breaches out into the open hillside / surface
             if (wy <= terrainHeight + 1.0f) {
                 return true;
@@ -211,7 +218,7 @@ struct WorldNoise {
 
         if (wy <= maxY) {
             // Check for cave opening or stepped passageway
-            if (IsCave(static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz), sample.height)) {
+            if (IsCave(static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz), sample.height, sample.riverFactor)) {
                 return BlockType::Air;
             }
 

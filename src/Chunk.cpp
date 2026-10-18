@@ -104,23 +104,19 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
 
                 if (y <= maxY) {
                     float fwy = static_cast<float>(y);
-                    if (worldNoise.IsCave(fwx, fwy, fwz, sample.height)) {
-                        if (y <= maxWaterY && sample.riverFactor > 0.0f) {
-                            SetBlock(x, y, z, BlockType::Water);
-                        } else {
-                            SetBlock(x, y, z, BlockType::Air);
-                        }
+                    if (worldNoise.IsCave(fwx, fwy, fwz, sample.height, sample.riverFactor)) {
+                        SetBlock(x, y, z, BlockType::Air);
                         continue;
                     }
 
                     if (y == maxY) {
-                        if (y <= WorldNoise::SEA_LEVEL + 1 || sample.riverFactor > 0.0f) {
+                        if (y <= WorldNoise::SEA_LEVEL + 1 || sample.riverFactor > 0.15f) {
                             SetBlock(x, y, z, BlockType::Sand);
                         } else {
                             SetBlock(x, y, z, BlockType::Grass);
                         }
                     } else if (y >= maxY - 3) {
-                        if (y <= WorldNoise::SEA_LEVEL || sample.riverFactor > 0.0f) {
+                        if (y <= WorldNoise::SEA_LEVEL || sample.riverFactor > 0.15f) {
                             SetBlock(x, y, z, BlockType::Sand);
                         } else {
                             SetBlock(x, y, z, BlockType::Dirt);
