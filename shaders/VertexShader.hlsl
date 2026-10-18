@@ -11,6 +11,7 @@ struct VSInput {
     float3 pos    : POSITION;
     float3 normal : NORMAL;
     float3 color  : COLOR;
+    float  ao     : TEXCOORD1;
 };
 
 struct PSInput {
@@ -18,6 +19,7 @@ struct PSInput {
     float3 normal   : NORMAL;
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
+    float  ao       : TEXCOORD1;
 };
 
 PSInput main(VSInput input) {
@@ -26,5 +28,6 @@ PSInput main(VSInput input) {
     output.pos      = mul(float4(input.pos, 1.0), viewProj);
     output.normal   = input.normal;
     output.color    = input.color;
+    output.ao       = input.ao;
     return output;
 }

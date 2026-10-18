@@ -21,12 +21,14 @@ struct VSInput {
     float3 pos    : POSITION;
     float3 normal : NORMAL;
     float3 color  : COLOR;
+    float  ao     : TEXCOORD1;
 };
 struct PSInput {
     float4 pos      : SV_POSITION;
     float3 normal   : NORMAL;
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
+    float  ao       : TEXCOORD1;
 };
 PSInput main(VSInput input) {
     PSInput output;
@@ -34,6 +36,7 @@ PSInput main(VSInput input) {
     output.pos      = mul(float4(input.pos, 1.0), viewProj);
     output.normal   = input.normal;
     output.color    = input.color;
+    output.ao       = input.ao;
     return output;
 }
 )HLSL";
@@ -52,14 +55,34 @@ struct PSInput {
     float3 normal   : NORMAL;
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
+    float  ao       : TEXCOORD1;
 };
 float4 main(PSInput input) : SV_TARGET {
-    float3 norm  = normalize(input.normal);
-    float3 ldir  = normalize(-lightDir);
-    float  ndotl = max(dot(norm, ldir), 0.0);
-    float ambient = 0.35;
-    float diffuse = 0.65 * ndotl;
-    float3 lit    = input.color * (ambient + diffuse);
+    float3 norm = normalize(input.normal);
+
+    // Cube World Sun & Sky Lighting
+    float3 sunDir = normalize(-lightDir);
+    float  ndotl  = max(dot(norm, sunDir), 0.0);
+
+    // Warm vibrant sunlight
+    float3 sunColor = float3(1.0, 0.96, 0.88);
+
+    // Hemisphere sky & ground ambient
+    float3 skyColor    = float3(0.42, 0.60, 0.82); // Soft blue skylight
+    float3 groundColor = float3(0.20, 0.24, 0.20); // Subtle warm earth bounce
+    float3 ambient     = lerp(groundColor, skyColor, norm.y * 0.5 + 0.5);
+
+    // Direct diffuse + subtle wrap-around light for voxel faces
+    float3 diffuse = sunColor * (ndotl * 0.70);
+
+    // Vertex Ambient Occlusion (input.ao is in [0.45..1.0])
+    float aoFactor = input.ao;
+
+    // Combine lighting with stylized contrast
+    float3 totalLight = (ambient * 1.1 + diffuse) * aoFactor;
+    float3 lit = input.color * totalLight;
+
+    // Distance fog
     float dist      = length(input.worldPos - cameraPos);
     float fogFactor = saturate((dist - fogStart) / (fogEnd - fogStart));
     float3 final_c  = lerp(lit, fogColor.rgb, fogFactor);
@@ -194,9 +217,10 @@ bool Renderer::CreateInputLayout(ID3DBlob* vsBlob) {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR",    0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT,       0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
 
-    HRESULT hr = m_device->CreateInputLayout(layout, 3,
+    HRESULT hr = m_device->CreateInputLayout(layout, 4,
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_inputLayout);
     return SUCCEEDED(hr);
 }

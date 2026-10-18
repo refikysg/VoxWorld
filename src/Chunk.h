@@ -43,4 +43,5 @@ private:
     static DirectX::XMFLOAT3 GetBlockColor(BlockType type);
     BlockType GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
+    bool IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const;
 };

@@ -12,17 +12,33 @@ struct PSInput {
     float3 normal   : NORMAL;
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
+    float  ao       : TEXCOORD1;
 };
 
 float4 main(PSInput input) : SV_TARGET {
-    // Directional lighting
-    float3 norm  = normalize(input.normal);
-    float3 ldir  = normalize(-lightDir);
-    float  ndotl = max(dot(norm, ldir), 0.0);
+    float3 norm = normalize(input.normal);
 
-    float ambient = 0.35;
-    float diffuse = 0.65 * ndotl;
-    float3 lit    = input.color * (ambient + diffuse);
+    // Cube World Sun & Sky Lighting
+    float3 sunDir = normalize(-lightDir);
+    float  ndotl  = max(dot(norm, sunDir), 0.0);
+
+    // Warm vibrant sunlight
+    float3 sunColor = float3(1.0, 0.96, 0.88);
+
+    // Hemisphere sky & ground ambient
+    float3 skyColor    = float3(0.42, 0.60, 0.82); // Soft blue skylight
+    float3 groundColor = float3(0.20, 0.24, 0.20); // Subtle warm earth bounce
+    float3 ambient     = lerp(groundColor, skyColor, norm.y * 0.5 + 0.5);
+
+    // Direct diffuse + subtle wrap-around light for voxel faces
+    float3 diffuse = sunColor * (ndotl * 0.70);
+
+    // Vertex Ambient Occlusion (input.ao is in [0.45..1.0])
+    float aoFactor = input.ao;
+
+    // Combine lighting with stylized contrast
+    float3 totalLight = (ambient * 1.1 + diffuse) * aoFactor;
+    float3 lit = input.color * totalLight;
 
     // Distance fog
     float dist      = length(input.worldPos - cameraPos);

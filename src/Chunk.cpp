@@ -32,6 +32,47 @@ static constexpr int FACE_DIR[6][3] = {
     { 0, 0, 1}, { 0, 0,-1},
 };
 
+// Ambient occlusion neighbor voxel offsets for each face (6) and vertex (4):
+// {side1, side2, corner}
+static constexpr int AO_NEIGHBORS[6][4][3][3] = {
+    { // Face 0 (+X)
+        { {1,-1,0}, {1,0,1}, {1,-1,1} },
+        { {1,1,0}, {1,0,1}, {1,1,1} },
+        { {1,1,0}, {1,0,-1}, {1,1,-1} },
+        { {1,-1,0}, {1,0,-1}, {1,-1,-1} },
+    },
+    { // Face 1 (-X)
+        { {-1,-1,0}, {-1,0,-1}, {-1,-1,-1} },
+        { {-1,1,0}, {-1,0,-1}, {-1,1,-1} },
+        { {-1,1,0}, {-1,0,1}, {-1,1,1} },
+        { {-1,-1,0}, {-1,0,1}, {-1,-1,1} },
+    },
+    { // Face 2 (+Y)
+        { {-1,1,0}, {0,1,1}, {-1,1,1} },
+        { {-1,1,0}, {0,1,-1}, {-1,1,-1} },
+        { {1,1,0}, {0,1,-1}, {1,1,-1} },
+        { {1,1,0}, {0,1,1}, {1,1,1} },
+    },
+    { // Face 3 (-Y)
+        { {-1,-1,0}, {0,-1,-1}, {-1,-1,-1} },
+        { {-1,-1,0}, {0,-1,1}, {-1,-1,1} },
+        { {1,-1,0}, {0,-1,1}, {1,-1,1} },
+        { {1,-1,0}, {0,-1,-1}, {1,-1,-1} },
+    },
+    { // Face 4 (+Z)
+        { {-1,0,1}, {0,-1,1}, {-1,-1,1} },
+        { {-1,0,1}, {0,1,1}, {-1,1,1} },
+        { {1,0,1}, {0,1,1}, {1,1,1} },
+        { {1,0,1}, {0,-1,1}, {1,-1,1} },
+    },
+    { // Face 5 (-Z)
+        { {1,0,-1}, {0,-1,-1}, {1,-1,-1} },
+        { {1,0,-1}, {0,1,-1}, {1,1,-1} },
+        { {-1,0,-1}, {0,1,-1}, {-1,1,-1} },
+        { {-1,0,-1}, {0,-1,-1}, {-1,-1,-1} },
+    },
+};
+
 Chunk::Chunk(int cx, int cz)
     : m_chunkX(cx), m_chunkZ(cz)
 {
@@ -124,6 +165,36 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
 
                     uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
 
+                    // Compute AO for each of the 4 vertices
+                    float aoVal[4];
+                    for (int v = 0; v < 4; ++v) {
+                        if (block == BlockType::Water) {
+                            // Water does not receive harsh vertex AO
+                            aoVal[v] = 1.0f;
+                        } else {
+                            bool s1 = IsOccluding(x + AO_NEIGHBORS[face][v][0][0],
+                                                  y + AO_NEIGHBORS[face][v][0][1],
+                                                  z + AO_NEIGHBORS[face][v][0][2], worldNoise);
+                            bool s2 = IsOccluding(x + AO_NEIGHBORS[face][v][1][0],
+                                                  y + AO_NEIGHBORS[face][v][1][1],
+                                                  z + AO_NEIGHBORS[face][v][1][2], worldNoise);
+                            bool cr = IsOccluding(x + AO_NEIGHBORS[face][v][2][0],
+                                                  y + AO_NEIGHBORS[face][v][2][1],
+                                                  z + AO_NEIGHBORS[face][v][2][2], worldNoise);
+
+                            int aoLevel;
+                            if (s1 && s2) {
+                                aoLevel = 0;
+                            } else {
+                                aoLevel = 3 - (static_cast<int>(s1) + static_cast<int>(s2) + static_cast<int>(cr));
+                            }
+
+                            // Map 0..3 to subtle, clean voxel AO shading (0.50, 0.70, 0.85, 1.0)
+                            static constexpr float AO_TABLE[4] = { 0.50f, 0.70f, 0.85f, 1.0f };
+                            aoVal[v] = AO_TABLE[aoLevel];
+                        }
+                    }
+
                     // Add 4 vertices
                     for (int v = 0; v < 4; ++v) {
                         Vertex vert;
@@ -138,16 +209,26 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                             FACE_NORMALS[face][2]
                         };
                         vert.color = color;
+                        vert.ao    = aoVal[v];
                         mesh.vertices.push_back(vert);
                     }
 
-                    // Two triangles (CCW winding matching DirectX LH)
-                    mesh.indices.push_back(baseIdx + 0);
-                    mesh.indices.push_back(baseIdx + 1);
-                    mesh.indices.push_back(baseIdx + 2);
-                    mesh.indices.push_back(baseIdx + 0);
-                    mesh.indices.push_back(baseIdx + 2);
-                    mesh.indices.push_back(baseIdx + 3);
+                    // Quad triangulation: flip diagonal if (ao0 + ao2 > ao1 + ao3) to avoid anisotropic shading artifacts
+                    if (aoVal[0] + aoVal[2] > aoVal[1] + aoVal[3]) {
+                        mesh.indices.push_back(baseIdx + 0);
+                        mesh.indices.push_back(baseIdx + 1);
+                        mesh.indices.push_back(baseIdx + 2);
+                        mesh.indices.push_back(baseIdx + 0);
+                        mesh.indices.push_back(baseIdx + 2);
+                        mesh.indices.push_back(baseIdx + 3);
+                    } else {
+                        mesh.indices.push_back(baseIdx + 1);
+                        mesh.indices.push_back(baseIdx + 2);
+                        mesh.indices.push_back(baseIdx + 3);
+                        mesh.indices.push_back(baseIdx + 1);
+                        mesh.indices.push_back(baseIdx + 3);
+                        mesh.indices.push_back(baseIdx + 0);
+                    }
                 }
             }
         }
@@ -206,4 +287,9 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type) {
         case BlockType::Water: return {0.18f, 0.52f, 0.88f}; // Crystal clear blue water
         default:               return {1.00f, 0.00f, 1.00f};
     }
+}
+
+bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {
+    BlockType b = GetNeighborBlock(x, y, z, worldNoise);
+    return b != BlockType::Air && b != BlockType::Water;
 }
