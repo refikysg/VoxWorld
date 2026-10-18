@@ -68,7 +68,13 @@ struct WorldNoise {
         caveMaskNoise.SetSeed(seed + 505);
     }
 
-    float GetTerrainHeight(float wx, float wz, float& outRiverFactor) const {
+    struct TerrainSample {
+        float height;      // Solid ground height (maxY)
+        float waterHeight; // Water surface height (if > height, there is water)
+        float riverFactor; // 0 to 1 river intensity
+    };
+
+    TerrainSample GetTerrainSample(float wx, float wz) const {
         // Base plains
         float base = baseHeightNoise.GetNoise(wx, wz);
         // Softly flatten plains around the center for wide grassy fields
@@ -85,27 +91,42 @@ struct WorldNoise {
             mountain = t * t * 42.0f;
         }
 
-        float height = BASE_HEIGHT + plains + mountain;
+        float originalHeight = BASE_HEIGHT + plains + mountain;
+        float height = originalHeight;
+        float waterHeight = static_cast<float>(SEA_LEVEL);
+        float riverFactor = 0.0f;
 
-        // Rivers: carve river valley
-        float r = std::abs(riverNoise.GetNoise(wx, wz));
-        outRiverFactor = 0.0f;
+        // Rivers: carve shallow river channels into whatever terrain elevation is present (Cube World style)
+        // Offset coordinates so rivers don't start/center at (0, 0)
+        float r = std::abs(riverNoise.GetNoise(wx + 1500.0f, wz + 1500.0f));
 
-        constexpr float RIVER_VALLEY_WIDTH = 0.065f;
-        constexpr float RIVER_BED_WIDTH    = 0.025f;
+        constexpr float RIVER_VALLEY_WIDTH = 0.045f;
+        constexpr float RIVER_BED_WIDTH    = 0.016f;
+        constexpr float MAX_RIVER_CARVE    = 4.0f; // River carves at most 4 blocks into the local terrain
 
         if (r < RIVER_VALLEY_WIDTH) {
             float t = r / RIVER_VALLEY_WIDTH;
             float smoothT = t * t * (3.0f - 2.0f * t);
-            float riverFloor = static_cast<float>(SEA_LEVEL - 5);
-            height = riverFloor + smoothT * (height - riverFloor);
+
+            // Carve down by a few blocks relative to local ground height
+            float carveDepth = (1.0f - smoothT) * MAX_RIVER_CARVE;
+            height = originalHeight - carveDepth;
 
             if (r < RIVER_BED_WIDTH) {
-                outRiverFactor = 1.0f - (r / RIVER_BED_WIDTH);
+                riverFactor = 1.0f - (r / RIVER_BED_WIDTH);
+                // River water sits inside the carved trench up to 1-2 blocks depth
+                float riverWater = (originalHeight - 1.5f);
+                waterHeight = (std::max)(waterHeight, riverWater);
             }
         }
 
-        return height;
+        return { height, waterHeight, riverFactor };
+    }
+
+    float GetTerrainHeight(float wx, float wz, float& outRiverFactor) const {
+        TerrainSample sample = GetTerrainSample(wx, wz);
+        outRiverFactor = sample.riverFactor;
+        return sample.height;
     }
 
     bool IsCave(float wx, float wy, float wz, float terrainHeight) const {
@@ -150,24 +171,24 @@ struct WorldNoise {
         if (wy <= 0) return BlockType::Stone; // Bedrock
         if (wy >= 256) return BlockType::Air;
 
-        float riverFactor = 0.0f;
-        float terrainHeight = GetTerrainHeight(static_cast<float>(wx), static_cast<float>(wz), riverFactor);
-        int maxY = static_cast<int>(std::clamp(terrainHeight, 1.0f, 255.0f));
+        TerrainSample sample = GetTerrainSample(static_cast<float>(wx), static_cast<float>(wz));
+        int maxY = static_cast<int>(std::clamp(sample.height, 1.0f, 255.0f));
+        int maxWaterY = static_cast<int>(std::clamp(sample.waterHeight, 0.0f, 255.0f));
 
         if (wy <= maxY) {
             // Check for cave
-            if (IsCave(static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz), terrainHeight)) {
+            if (IsCave(static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz), sample.height)) {
                 return BlockType::Air;
             }
 
             // Surface block types
             if (wy == maxY) {
-                if (wy <= SEA_LEVEL + 1 || riverFactor > 0.0f) {
+                if (wy <= SEA_LEVEL + 1 || sample.riverFactor > 0.0f) {
                     return BlockType::Sand;
                 }
                 return BlockType::Grass;
             } else if (wy >= maxY - 3) {
-                if (wy <= SEA_LEVEL || riverFactor > 0.0f) {
+                if (wy <= SEA_LEVEL || sample.riverFactor > 0.0f) {
                     return BlockType::Sand;
                 }
                 return BlockType::Dirt;
@@ -177,7 +198,7 @@ struct WorldNoise {
         }
 
         // Above ground: water in rivers/lakes
-        if (wy <= SEA_LEVEL) {
+        if (wy <= maxWaterY) {
             return BlockType::Water;
         }
 
