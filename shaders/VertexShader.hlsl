@@ -1,0 +1,30 @@
+cbuffer CBPerFrame : register(b0) {
+    float4x4 viewProj;
+    float3   cameraPos;
+    float    fogStart;
+    float3   lightDir;
+    float    fogEnd;
+    float4   fogColor;
+};
+
+struct VSInput {
+    float3 pos    : POSITION;
+    float3 normal : NORMAL;
+    float3 color  : COLOR;
+};
+
+struct PSInput {
+    float4 pos      : SV_POSITION;
+    float3 normal   : NORMAL;
+    float3 color    : COLOR;
+    float3 worldPos : TEXCOORD0;
+};
+
+PSInput main(VSInput input) {
+    PSInput output;
+    output.worldPos = input.pos;
+    output.pos      = mul(float4(input.pos, 1.0), viewProj);
+    output.normal   = input.normal;
+    output.color    = input.color;
+    return output;
+}

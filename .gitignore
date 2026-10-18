@@ -1,0 +1,43 @@
+# Build directories
+build/
+bin/
+out/
+x64/
+x86/
+Debug/
+Release/
+
+# Visual Studio files
+.vs/
+*.sln.docstates
+*.user
+*.suo
+*.userosscache
+*.sln.ide
+*.opendb
+*.db
+
+# MSBuild / Compiler artifacts
+*.obj
+*.o
+*.pdb
+*.idb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.log
+*.tlog
+*.lastbuildstate
+
+# CMake temporary files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+

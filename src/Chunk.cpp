@@ -1,0 +1,210 @@
+#include "Chunk.h"
+#include <cmath>
+
+using namespace DirectX;
+
+// Face vertex offsets: 4 vertices per face in CCW winding order (viewed from outside in DX LH)
+// Indices: (0, 1, 2) and (0, 2, 3)
+static constexpr float FACE_VERTS[6][4][3] = {
+    // +X face (Normal = 1, 0, 0)
+    {{1,0,1}, {1,1,1}, {1,1,0}, {1,0,0}},
+    // -X face (Normal = -1, 0, 0)
+    {{0,0,0}, {0,1,0}, {0,1,1}, {0,0,1}},
+    // +Y face (Normal = 0, 1, 0) - Top face
+    {{0,1,1}, {0,1,0}, {1,1,0}, {1,1,1}},
+    // -Y face (Normal = 0, -1, 0) - Bottom face
+    {{0,0,0}, {0,0,1}, {1,0,1}, {1,0,0}},
+    // +Z face (Normal = 0, 0, 1)
+    {{0,0,1}, {0,1,1}, {1,1,1}, {1,0,1}},
+    // -Z face (Normal = 0, 0, -1)
+    {{1,0,0}, {1,1,0}, {0,1,0}, {0,0,0}},
+};
+
+static constexpr float FACE_NORMALS[6][3] = {
+    { 1, 0, 0}, {-1, 0, 0},
+    { 0, 1, 0}, { 0,-1, 0},
+    { 0, 0, 1}, { 0, 0,-1},
+};
+
+static constexpr int FACE_DIR[6][3] = {
+    { 1, 0, 0}, {-1, 0, 0},
+    { 0, 1, 0}, { 0,-1, 0},
+    { 0, 0, 1}, { 0, 0,-1},
+};
+
+Chunk::Chunk(int cx, int cz)
+    : m_chunkX(cx), m_chunkZ(cz)
+{
+    m_blocks.fill(BlockType::Air);
+}
+
+void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
+    int worldXBase = m_chunkX * CHUNK_SIZE_X;
+    int worldZBase = m_chunkZ * CHUNK_SIZE_Z;
+
+    for (int x = 0; x < CHUNK_SIZE_X; ++x) {
+        int wx = worldXBase + x;
+        float fwx = static_cast<float>(wx);
+
+        for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
+            int wz = worldZBase + z;
+            float fwz = static_cast<float>(wz);
+
+            float riverFactor = 0.0f;
+            float terrainHeight = worldNoise.GetTerrainHeight(fwx, fwz, riverFactor);
+            int maxY = static_cast<int>(std::clamp(terrainHeight, 1.0f, 255.0f));
+
+            int topY = (std::max)(maxY, WorldNoise::SEA_LEVEL);
+
+            for (int y = 0; y <= topY; ++y) {
+                if (y == 0) {
+                    SetBlock(x, 0, z, BlockType::Stone);
+                    continue;
+                }
+
+                if (y <= maxY) {
+                    float fwy = static_cast<float>(y);
+                    if (worldNoise.IsCave(fwx, fwy, fwz, terrainHeight)) {
+                        if (y <= WorldNoise::SEA_LEVEL && riverFactor > 0.0f) {
+                            SetBlock(x, y, z, BlockType::Water);
+                        } else {
+                            SetBlock(x, y, z, BlockType::Air);
+                        }
+                        continue;
+                    }
+
+                    if (y == maxY) {
+                        if (y <= WorldNoise::SEA_LEVEL + 1 || riverFactor > 0.0f) {
+                            SetBlock(x, y, z, BlockType::Sand);
+                        } else {
+                            SetBlock(x, y, z, BlockType::Grass);
+                        }
+                    } else if (y >= maxY - 3) {
+                        if (y <= WorldNoise::SEA_LEVEL || riverFactor > 0.0f) {
+                            SetBlock(x, y, z, BlockType::Sand);
+                        } else {
+                            SetBlock(x, y, z, BlockType::Dirt);
+                        }
+                    } else {
+                        SetBlock(x, y, z, BlockType::Stone);
+                    }
+                } else if (y <= WorldNoise::SEA_LEVEL) {
+                    SetBlock(x, y, z, BlockType::Water);
+                }
+            }
+        }
+    }
+}
+
+ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
+    ChunkMeshData mesh;
+    mesh.chunkX = m_chunkX;
+    mesh.chunkZ = m_chunkZ;
+
+    float worldXBase = static_cast<float>(m_chunkX * CHUNK_SIZE_X);
+    float worldZBase = static_cast<float>(m_chunkZ * CHUNK_SIZE_Z);
+
+    for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
+        for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
+            for (int x = 0; x < CHUNK_SIZE_X; ++x) {
+                BlockType block = GetBlock(x, y, z);
+                if (block == BlockType::Air)
+                    continue;
+
+                XMFLOAT3 color = GetBlockColor(block);
+
+                // Check each of 6 faces
+                for (int face = 0; face < 6; ++face) {
+                    int nx = x + FACE_DIR[face][0];
+                    int ny = y + FACE_DIR[face][1];
+                    int nz = z + FACE_DIR[face][2];
+
+                    BlockType neighbor = GetNeighborBlock(nx, ny, nz, worldNoise);
+                    if (!ShouldEmitFace(block, neighbor))
+                        continue;
+
+                    uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
+
+                    // Add 4 vertices
+                    for (int v = 0; v < 4; ++v) {
+                        Vertex vert;
+                        vert.position = {
+                            worldXBase + x + FACE_VERTS[face][v][0],
+                            static_cast<float>(y) + FACE_VERTS[face][v][1],
+                            worldZBase + z + FACE_VERTS[face][v][2]
+                        };
+                        vert.normal = {
+                            FACE_NORMALS[face][0],
+                            FACE_NORMALS[face][1],
+                            FACE_NORMALS[face][2]
+                        };
+                        vert.color = color;
+                        mesh.vertices.push_back(vert);
+                    }
+
+                    // Two triangles (CCW winding matching DirectX LH)
+                    mesh.indices.push_back(baseIdx + 0);
+                    mesh.indices.push_back(baseIdx + 1);
+                    mesh.indices.push_back(baseIdx + 2);
+                    mesh.indices.push_back(baseIdx + 0);
+                    mesh.indices.push_back(baseIdx + 2);
+                    mesh.indices.push_back(baseIdx + 3);
+                }
+            }
+        }
+    }
+
+    return mesh;
+}
+
+BlockType Chunk::GetBlock(int x, int y, int z) const {
+    if (x < 0 || x >= CHUNK_SIZE_X ||
+        y < 0 || y >= CHUNK_SIZE_Y ||
+        z < 0 || z >= CHUNK_SIZE_Z)
+        return BlockType::Air;
+    return m_blocks[BlockIndex(x, y, z)];
+}
+
+void Chunk::SetBlock(int x, int y, int z, BlockType type) {
+    if (x < 0 || x >= CHUNK_SIZE_X ||
+        y < 0 || y >= CHUNK_SIZE_Y ||
+        z < 0 || z >= CHUNK_SIZE_Z)
+        return;
+    m_blocks[BlockIndex(x, y, z)] = type;
+}
+
+BlockType Chunk::GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const {
+    if (y < 0) return BlockType::Stone;                 // Below world: solid bedrock
+    if (y >= CHUNK_SIZE_Y) return BlockType::Air;      // Above world: air
+
+    // If voxel is inside this chunk, query local block storage
+    if (x >= 0 && x < CHUNK_SIZE_X && z >= 0 && z < CHUNK_SIZE_Z) {
+        return GetBlock(x, y, z);
+    }
+
+    // Border voxel in adjacent chunk: query deterministic world generation
+    int wx = m_chunkX * CHUNK_SIZE_X + x;
+    int wz = m_chunkZ * CHUNK_SIZE_Z + z;
+    return worldNoise.GetVoxelAt(wx, y, wz);
+}
+
+bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
+    if (current == BlockType::Air) return false;
+    if (current == BlockType::Water) {
+        // Water face is only visible against Air
+        return neighbor == BlockType::Air;
+    }
+    // Solid block (Grass, Dirt, Stone, Sand) is visible against Air or Water
+    return neighbor == BlockType::Air || neighbor == BlockType::Water;
+}
+
+XMFLOAT3 Chunk::GetBlockColor(BlockType type) {
+    switch (type) {
+        case BlockType::Grass: return {0.28f, 0.72f, 0.22f}; // Vibrant Cube World green
+        case BlockType::Dirt:  return {0.52f, 0.36f, 0.22f}; // Rich warm dirt
+        case BlockType::Stone: return {0.50f, 0.52f, 0.54f}; // Clean stylized stone
+        case BlockType::Sand:  return {0.88f, 0.83f, 0.58f}; // Soft golden river sand
+        case BlockType::Water: return {0.18f, 0.52f, 0.88f}; // Crystal clear blue water
+        default:               return {1.00f, 0.00f, 1.00f};
+    }
+}
