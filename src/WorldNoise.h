@@ -11,7 +11,8 @@ enum class BlockType : uint8_t {
     Dirt,
     Stone,
     Sand,
-    Water
+    Water,
+    Snow
 };
 
 struct WorldNoise {
@@ -125,20 +126,20 @@ struct WorldNoise {
 
         float r = std::abs(riverNoise.GetNoise(rwx, rwz));
 
-        constexpr float RIVER_WIDTH     = 0.032f;
+        constexpr float RIVER_WIDTH     = 0.034f;
         constexpr float MAX_CARVE_DEPTH = 2.4f; // Shallow carving: ~2.4 blocks deep
 
         if (r < RIVER_WIDTH) {
             float t = r / RIVER_WIDTH; // 0 at center, 1 at edge
-            // Smooth cosine profile: 1.0 at center, 0.0 at riverbank
-            float profile = 0.5f * (1.0f + std::cos(t * 3.14159265f));
+            // Veloren Hermite cross-section: smooth C1-continuous transition at riverbanks
+            float profile = 1.0f - (t * t * (3.0f - 2.0f * t));
 
             // Carve shallow bed into local terrain elevation
             float carveDepth = profile * MAX_CARVE_DEPTH;
             height = originalHeight - carveDepth;
 
-            // Water surface level rests just ~0.4 blocks below the surrounding terrain surface
-            float localRiverWater = originalHeight - 0.4f;
+            // Water surface level rests just ~0.35 blocks below the surrounding terrain surface
+            float localRiverWater = originalHeight - 0.35f;
 
             // In Minecraft & Cube World, water completely fills all carved areas below the water line
             if (localRiverWater > height) {
@@ -224,12 +225,16 @@ struct WorldNoise {
 
             // Surface block types
             if (wy == maxY) {
-                if (wy <= SEA_LEVEL + 1 || sample.riverFactor > 0.0f) {
+                if (wy >= 74) {
+                    return BlockType::Snow;
+                } else if (wy <= SEA_LEVEL + 1 || sample.riverFactor > 0.15f) {
                     return BlockType::Sand;
                 }
                 return BlockType::Grass;
             } else if (wy >= maxY - 3) {
-                if (wy <= SEA_LEVEL || sample.riverFactor > 0.0f) {
+                if (wy >= 74) {
+                    return BlockType::Stone;
+                } else if (wy <= SEA_LEVEL || sample.riverFactor > 0.15f) {
                     return BlockType::Sand;
                 }
                 return BlockType::Dirt;

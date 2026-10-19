@@ -40,7 +40,7 @@ private:
         return y * (CHUNK_SIZE_X * CHUNK_SIZE_Z) + z * CHUNK_SIZE_X + x;
     }
 
-    static DirectX::XMFLOAT3 GetBlockColor(BlockType type);
+    static DirectX::XMFLOAT3 GetBlockColor(BlockType type, int worldY = 0);
     BlockType GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
     bool IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const;

@@ -110,13 +110,17 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                     }
 
                     if (y == maxY) {
-                        if (y <= WorldNoise::SEA_LEVEL + 1 || sample.riverFactor > 0.15f) {
+                        if (y >= 74) {
+                            SetBlock(x, y, z, BlockType::Snow);
+                        } else if (y <= WorldNoise::SEA_LEVEL + 1 || sample.riverFactor > 0.15f) {
                             SetBlock(x, y, z, BlockType::Sand);
                         } else {
                             SetBlock(x, y, z, BlockType::Grass);
                         }
                     } else if (y >= maxY - 3) {
-                        if (y <= WorldNoise::SEA_LEVEL || sample.riverFactor > 0.15f) {
+                        if (y >= 74) {
+                            SetBlock(x, y, z, BlockType::Stone);
+                        } else if (y <= WorldNoise::SEA_LEVEL || sample.riverFactor > 0.15f) {
                             SetBlock(x, y, z, BlockType::Sand);
                         } else {
                             SetBlock(x, y, z, BlockType::Dirt);
@@ -147,7 +151,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 if (block == BlockType::Air)
                     continue;
 
-                XMFLOAT3 color = GetBlockColor(block);
+                XMFLOAT3 color = GetBlockColor(block, y);
 
                 // Check each of 6 faces
                 for (int face = 0; face < 6; ++face) {
@@ -274,13 +278,29 @@ bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
     return neighbor == BlockType::Air || neighbor == BlockType::Water;
 }
 
-XMFLOAT3 Chunk::GetBlockColor(BlockType type) {
+XMFLOAT3 Chunk::GetBlockColor(BlockType type, int worldY) {
     switch (type) {
         case BlockType::Grass: return {0.28f, 0.72f, 0.22f}; // Vibrant Cube World green
-        case BlockType::Dirt:  return {0.52f, 0.36f, 0.22f}; // Rich warm dirt
-        case BlockType::Stone: return {0.50f, 0.52f, 0.54f}; // Clean stylized stone
+        case BlockType::Dirt:  {
+            // Subtle warm earthen variation
+            float strata = std::sin(static_cast<float>(worldY) * 0.5f) * 0.03f;
+            return {0.52f + strata, 0.36f + strata * 0.7f, 0.22f};
+        }
+        case BlockType::Stone: {
+            // Veloren-style sedimentary rock stratification:
+            // Alternates between cool gray and warm mineral bands across elevations
+            float strata = std::sin(static_cast<float>(worldY) * 0.40f) * 0.5f + 0.5f;
+            XMFLOAT3 coolStone = {0.46f, 0.48f, 0.52f};
+            XMFLOAT3 warmStone = {0.56f, 0.54f, 0.50f};
+            return {
+                coolStone.x * (1.0f - strata) + warmStone.x * strata,
+                coolStone.y * (1.0f - strata) + warmStone.y * strata,
+                coolStone.z * (1.0f - strata) + warmStone.z * strata
+            };
+        }
         case BlockType::Sand:  return {0.88f, 0.83f, 0.58f}; // Soft golden river sand
         case BlockType::Water: return {0.18f, 0.52f, 0.88f}; // Crystal clear blue water
+        case BlockType::Snow:  return {0.92f, 0.95f, 0.98f}; // Crisp mountain snow
         default:               return {1.00f, 0.00f, 1.00f};
     }
 }
