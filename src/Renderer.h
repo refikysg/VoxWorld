@@ -17,6 +17,7 @@ struct Vertex {
     DirectX::XMFLOAT3 normal;
     DirectX::XMFLOAT3 color;
     float             ao;
+    float             skylight; // Minecraft skylight level (0.0 underground/in cave to 1.0 open sky)
 };
 
 struct alignas(16) CBPerFrame {

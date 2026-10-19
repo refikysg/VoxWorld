@@ -77,6 +77,7 @@ Chunk::Chunk(int cx, int cz)
     : m_chunkX(cx), m_chunkZ(cz)
 {
     m_blocks.fill(BlockType::Air);
+    m_heightMap.fill(0);
 }
 
 void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
@@ -96,9 +97,12 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
             int maxWaterY = static_cast<int>(std::clamp(sample.waterHeight, 0.0f, 255.0f));
             int topY = (std::max)(maxY, maxWaterY);
 
+            int highestSolid = 0;
+
             for (int y = 0; y <= topY; ++y) {
                 if (y == 0) {
                     SetBlock(x, 0, z, BlockType::Stone);
+                    highestSolid = (std::max)(highestSolid, 0);
                     continue;
                 }
 
@@ -128,10 +132,13 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                     } else {
                         SetBlock(x, y, z, BlockType::Stone);
                     }
+                    highestSolid = (std::max)(highestSolid, y);
                 } else if (y <= maxWaterY) {
                     SetBlock(x, y, z, BlockType::Water);
                 }
             }
+
+            m_heightMap[z * CHUNK_SIZE_X + x] = static_cast<int16_t>(highestSolid);
         }
     }
 }
@@ -195,6 +202,21 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         }
                     }
 
+                    // Minecraft Skylight calculation:
+                    // Checks if the face vertex is exposed to open sky (or how deep it is under an overhang/ceiling)
+                    float faceSkyLight = 1.0f;
+                    {
+                        int checkX = std::clamp(nx, 0, CHUNK_SIZE_X - 1);
+                        int checkZ = std::clamp(nz, 0, CHUNK_SIZE_Z - 1);
+                        int highestSolidInCol = m_heightMap[checkZ * CHUNK_SIZE_X + checkX];
+                        if (ny < highestSolidInCol) {
+                            // Under solid blocks: skylight attenuates with depth just like Minecraft light levels
+                            int depthUnderCeiling = highestSolidInCol - ny;
+                            float clamped = 1.0f - (depthUnderCeiling * 0.12f);
+                            faceSkyLight = clamped > 0.08f ? clamped : 0.08f;
+                        }
+                    }
+
                     // Add 4 vertices
                     for (int v = 0; v < 4; ++v) {
                         Vertex vert;
@@ -208,8 +230,9 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                             FACE_NORMALS[face][1],
                             FACE_NORMALS[face][2]
                         };
-                        vert.color = color;
-                        vert.ao    = aoVal[v];
+                        vert.color    = color;
+                        vert.ao       = aoVal[v];
+                        vert.skylight = faceSkyLight;
                         mesh.vertices.push_back(vert);
                     }
 

@@ -31,10 +31,16 @@ public:
     BlockType GetBlock(int x, int y, int z) const;
     void      SetBlock(int x, int y, int z, BlockType type);
 
+    int GetHighestSolidY(int x, int z) const {
+        if (x < 0 || x >= CHUNK_SIZE_X || z < 0 || z >= CHUNK_SIZE_Z) return 0;
+        return m_heightMap[z * CHUNK_SIZE_X + x];
+    }
+
 private:
     int m_chunkX;
     int m_chunkZ;
     std::array<BlockType, CHUNK_VOLUME> m_blocks;
+    std::array<int16_t, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_heightMap;
 
     static int BlockIndex(int x, int y, int z) {
         return y * (CHUNK_SIZE_X * CHUNK_SIZE_Z) + z * CHUNK_SIZE_X + x;

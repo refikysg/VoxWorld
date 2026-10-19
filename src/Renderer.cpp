@@ -18,10 +18,11 @@ cbuffer CBPerFrame : register(b0) {
     float4   fogColor;
 };
 struct VSInput {
-    float3 pos    : POSITION;
-    float3 normal : NORMAL;
-    float3 color  : COLOR;
-    float  ao     : TEXCOORD1;
+    float3 pos      : POSITION;
+    float3 normal   : NORMAL;
+    float3 color    : COLOR;
+    float  ao       : TEXCOORD1;
+    float  skylight : TEXCOORD2;
 };
 struct PSInput {
     float4 pos      : SV_POSITION;
@@ -29,6 +30,7 @@ struct PSInput {
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
     float  ao       : TEXCOORD1;
+    float  skylight : TEXCOORD2;
 };
 PSInput main(VSInput input) {
     PSInput output;
@@ -37,6 +39,7 @@ PSInput main(VSInput input) {
     output.normal   = input.normal;
     output.color    = input.color;
     output.ao       = input.ao;
+    output.skylight = input.skylight;
     return output;
 }
 )HLSL";
@@ -56,6 +59,7 @@ struct PSInput {
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
     float  ao       : TEXCOORD1;
+    float  skylight : TEXCOORD2;
 };
 float4 main(PSInput input) : SV_TARGET {
     float3 norm = normalize(input.normal);
@@ -76,8 +80,16 @@ float4 main(PSInput input) : SV_TARGET {
     float skyExposure = saturate(norm.y * 0.5 + 0.5);
     float3 ambientSky = lerp(groundColor, skyColor, skyExposure) * 0.52;
 
-    // Direct sunlight with crisp shadow termination
-    float3 directSun = sunColor * (ndotl * 1.15);
+    // --- Minecraft-style skylight ---
+    // skylight=1.0 → open sky, skylight~0 → deep cave
+    // Non-linear falloff to match Minecraft's gamma-corrected lightmap
+    float skylightFactor = pow(max(input.skylight, 0.0), 1.5);
+
+    // Direct sun is fully blocked underground; dim ambient replaces it
+    float3 directSun = sunColor * (ndotl * 1.15) * skylightFactor;
+
+    // Sky ambient also dims underground (cave has only tiny residual)
+    float3 ambientSky_lit = ambientSky * lerp(0.15, 1.0, skylightFactor);
 
     // Cube World & Veloren Directional Block Face Shading
     // Gives every block orientation distinct brightness for instant 3D volume & depth
@@ -93,7 +105,7 @@ float4 main(PSInput input) : SV_TARGET {
     }
 
     // Total light combines direct sun + atmospheric sky shadow, multiplied by face shading and vertex AO
-    float3 totalLight = (ambientSky + directSun) * (faceShade * input.ao);
+    float3 totalLight = (ambientSky_lit + directSun) * (faceShade * input.ao);
     float3 lit = input.color * totalLight;
 
     // Distance fog with Veloren aerial perspective
@@ -231,10 +243,11 @@ bool Renderer::CreateInputLayout(ID3DBlob* vsBlob) {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR",    0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT,       0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT,       0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0}, // ao
+        {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT,       0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0}, // skylight
     };
 
-    HRESULT hr = m_device->CreateInputLayout(layout, 4,
+    HRESULT hr = m_device->CreateInputLayout(layout, 5,
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_inputLayout);
     return SUCCEEDED(hr);
 }
