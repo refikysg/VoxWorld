@@ -106,46 +106,64 @@ struct WorldNoise {
 
         float rawHeight = BASE_HEIGHT + plains + mountain;
 
-        // Terrain smoothing: Cube World-style rounded terraced layers
+        // 2. River distance field:
+        float rwx = wx + 1500.0f;
+        float rwz = wz + 1500.0f;
+        riverWarp.DomainWarp(rwx, rwz);
+        float r = std::abs(riverNoise.GetNoise(rwx, rwz));
+
+        // Veloren-scale river dimensions:
+        // Grand, wide river channel (~16 blocks wide) inside a broad valley basin (~30 blocks wide)
+        constexpr float RIVER_VALLEY_WIDTH = 0.085f;
+        constexpr float RIVER_WATER_WIDTH  = 0.045f;
+
+        // 3. Valley blending: within the river valley, smooth out rigid terracing steps
+        // so the river flows through a natural, continuous geological valley basin
         constexpr float STEP_HEIGHT = 2.0f;
         float stepNorm = rawHeight / STEP_HEIGHT;
         float stepBase = std::floor(stepNorm);
         float stepFrac = stepNorm - stepBase;
         float stepSmooth = stepFrac * stepFrac * stepFrac * (stepFrac * (stepFrac * 6.0f - 15.0f) + 10.0f);
-        float originalHeight = (stepBase + stepSmooth) * STEP_HEIGHT;
+        float terracedHeight = (stepBase + stepSmooth) * STEP_HEIGHT;
+
+        float valleyFactor = 0.0f;
+        if (r < RIVER_VALLEY_WIDTH) {
+            float vt = r / RIVER_VALLEY_WIDTH; // 0 at river center, 1 at valley rim
+            // Veloren Hermite curve for gentle valley slope
+            valleyFactor = 1.0f - (vt * vt * (3.0f - 2.0f * vt));
+        }
+
+        // Near the river, blend from terraced steps to a smooth natural valley grade
+        float originalHeight = terracedHeight * (1.0f - valleyFactor * 0.75f) + rawHeight * (valleyFactor * 0.75f);
+
+        // Valley carve: carves 2 to 4 blocks into the landscape before water begins
+        // This creates distinct riverbanks/riverbeds that cut 2 to 4 blocks deep into the terrain
+        float valleyCarve = valleyFactor * 3.0f; // 2 to 4 block carve depth along the river corridor
+        originalHeight -= valleyCarve;
 
         float height = originalHeight;
         float waterHeight = static_cast<float>(SEA_LEVEL);
         float riverFactor = 0.0f;
 
-        // Rivers: carve gently into the surface of whatever terrain is there
-        // Rivers flow from above and carve only a shallow bed (no massive cliffs/canyons)
-        float rwx = wx + 1500.0f;
-        float rwz = wz + 1500.0f;
-        riverWarp.DomainWarp(rwx, rwz);
+        if (r < RIVER_WATER_WIDTH) {
+            float t = r / RIVER_WATER_WIDTH; // 0 at center, 1 at water edge
+            // Veloren Hermite cross-section: 1.0 at center, smoothly reaching 0 at banks
+            float nearCenter = 1.0f - (t * t * (3.0f - 2.0f * t));
 
-        float r = std::abs(riverNoise.GetNoise(rwx, rwz));
+            // Water surface rests inside the carved valley (with 1-2 blocks of exposed bank above water)
+            float localRiverWater = originalHeight - 0.5f;
 
-        constexpr float RIVER_WIDTH     = 0.034f;
-        constexpr float MAX_CARVE_DEPTH = 2.4f; // Shallow carving: ~2.4 blocks deep
+            // Riverbed drops beneath the water surface for its normal navigable depth (2 to 3 blocks)
+            constexpr float RIVER_DEPTH = 2.5f;
+            float bedDepth = nearCenter * RIVER_DEPTH;
+            height = localRiverWater - bedDepth;
 
-        if (r < RIVER_WIDTH) {
-            float t = r / RIVER_WIDTH; // 0 at center, 1 at edge
-            // Veloren Hermite cross-section: smooth C1-continuous transition at riverbanks
-            float profile = 1.0f - (t * t * (3.0f - 2.0f * t));
-
-            // Carve shallow bed into local terrain elevation
-            float carveDepth = profile * MAX_CARVE_DEPTH;
-            height = originalHeight - carveDepth;
-
-            // Water surface level rests just ~0.35 blocks below the surrounding terrain surface
-            float localRiverWater = originalHeight - 0.35f;
-
-            // In Minecraft & Cube World, water completely fills all carved areas below the water line
-            if (localRiverWater > height) {
-                waterHeight = (std::max)(waterHeight, localRiverWater);
-            }
-            riverFactor = profile;
+            // Water fills the channel completely
+            waterHeight = (std::max)(waterHeight, localRiverWater);
+            riverFactor = nearCenter;
+        } else if (valleyFactor > 0.0f) {
+            // In the immediate sandy beach / riverbank zone
+            riverFactor = valleyFactor * 0.35f;
         }
 
         return { height, waterHeight, riverFactor };
