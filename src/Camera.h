@@ -16,6 +16,9 @@ public:
     DirectX::XMMATRIX GetViewMatrix() const;
     DirectX::XMMATRIX GetProjectionMatrix(float aspectRatio) const;
     DirectX::XMFLOAT3 GetPosition() const { return m_position; }
+    DirectX::XMFLOAT3 GetForwardVector() const;
+    DirectX::XMFLOAT3 GetRightVector() const;
+    DirectX::XMFLOAT3 GetUpVector() const;
 
 private:
     DirectX::XMFLOAT3 m_position;

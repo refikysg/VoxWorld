@@ -27,6 +27,10 @@ struct alignas(16) CBPerFrame {
     DirectX::XMFLOAT3 lightDir;
     float             fogEnd;
     DirectX::XMFLOAT4 fogColor;
+    DirectX::XMFLOAT3 torchPos;
+    float             torchRadius;
+    DirectX::XMFLOAT3 torchColor;
+    float             padding;
 };
 
 struct ChunkGPUData {

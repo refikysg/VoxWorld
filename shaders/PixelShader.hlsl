@@ -5,6 +5,10 @@ cbuffer CBPerFrame : register(b0) {
     float3   lightDir;
     float    fogEnd;
     float4   fogColor;
+    float3   torchPos;
+    float    torchRadius;
+    float3   torchColor;
+    float    padding;
 };
 
 struct PSInput {
@@ -59,8 +63,16 @@ float4 main(PSInput input) : SV_TARGET {
         faceShade = 0.70; // East / West faces
     }
 
-    // Total light combines direct sun + atmospheric sky, multiplied by face shading and vertex AO
-    float3 totalLight = (ambientSky_lit + directSun) * (faceShade * input.ao);
+    // --- Player Torch / Handheld Point Light ---
+    float3 toTorch = torchPos - input.worldPos;
+    float distToTorch = length(toTorch);
+    float torchAttenuation = saturate(1.0 - (distToTorch / torchRadius));
+    torchAttenuation = torchAttenuation * torchAttenuation; // smooth quadratic falloff
+    float torchNdotL = max(dot(norm, normalize(toTorch)), 0.15); // soft wrap lighting on voxels
+    float3 torchLight = torchColor * torchAttenuation * torchNdotL * 2.2;
+
+    // Total light combines direct sun + atmospheric sky + handheld torch, multiplied by face shading and vertex AO
+    float3 totalLight = (ambientSky_lit + directSun) * (faceShade * input.ao) + torchLight;
     float3 lit = input.color * totalLight;
 
     // Distance fog with Veloren aerial perspective

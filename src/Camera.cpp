@@ -86,3 +86,27 @@ XMMATRIX Camera::GetViewMatrix() const {
 XMMATRIX Camera::GetProjectionMatrix(float aspectRatio) const {
     return XMMatrixPerspectiveFovLH(m_fov, aspectRatio, m_nearPlane, m_farPlane);
 }
+
+XMFLOAT3 Camera::GetForwardVector() const {
+    float cosYaw   = cosf(m_yaw);
+    float sinYaw   = sinf(m_yaw);
+    float cosPitch = cosf(m_pitch);
+    float sinPitch = sinf(m_pitch);
+
+    return {
+        sinYaw * cosPitch,
+        -sinPitch,
+        cosYaw * cosPitch
+    };
+}
+
+XMFLOAT3 Camera::GetRightVector() const {
+    float cosYaw = cosf(m_yaw);
+    float sinYaw = sinf(m_yaw);
+
+    return { cosYaw, 0.0f, -sinYaw };
+}
+
+XMFLOAT3 Camera::GetUpVector() const {
+    return { 0.0f, 1.0f, 0.0f };
+}

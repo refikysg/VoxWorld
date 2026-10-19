@@ -5,13 +5,18 @@ cbuffer CBPerFrame : register(b0) {
     float3   lightDir;
     float    fogEnd;
     float4   fogColor;
+    float3   torchPos;
+    float    torchRadius;
+    float3   torchColor;
+    float    padding;
 };
 
 struct VSInput {
-    float3 pos    : POSITION;
-    float3 normal : NORMAL;
-    float3 color  : COLOR;
-    float  ao     : TEXCOORD1;
+    float3 pos      : POSITION;
+    float3 normal   : NORMAL;
+    float3 color    : COLOR;
+    float  ao       : TEXCOORD1;
+    float  skylight : TEXCOORD2;
 };
 
 struct PSInput {
@@ -20,6 +25,7 @@ struct PSInput {
     float3 color    : COLOR;
     float3 worldPos : TEXCOORD0;
     float  ao       : TEXCOORD1;
+    float  skylight : TEXCOORD2;
 };
 
 PSInput main(VSInput input) {
@@ -29,5 +35,6 @@ PSInput main(VSInput input) {
     output.normal   = input.normal;
     output.color    = input.color;
     output.ao       = input.ao;
+    output.skylight = input.skylight;
     return output;
 }

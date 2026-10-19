@@ -16,6 +16,10 @@ cbuffer CBPerFrame : register(b0) {
     float3   lightDir;
     float    fogEnd;
     float4   fogColor;
+    float3   torchPos;
+    float    torchRadius;
+    float3   torchColor;
+    float    padding;
 };
 struct VSInput {
     float3 pos      : POSITION;
@@ -52,6 +56,10 @@ cbuffer CBPerFrame : register(b0) {
     float3   lightDir;
     float    fogEnd;
     float4   fogColor;
+    float3   torchPos;
+    float    torchRadius;
+    float3   torchColor;
+    float    padding;
 };
 struct PSInput {
     float4 pos      : SV_POSITION;
@@ -104,8 +112,16 @@ float4 main(PSInput input) : SV_TARGET {
         faceShade = 0.70; // East / West faces
     }
 
-    // Total light combines direct sun + atmospheric sky shadow, multiplied by face shading and vertex AO
-    float3 totalLight = (ambientSky_lit + directSun) * (faceShade * input.ao);
+    // --- Player Torch / Handheld Point Light ---
+    float3 toTorch = torchPos - input.worldPos;
+    float distToTorch = length(toTorch);
+    float torchAttenuation = saturate(1.0 - (distToTorch / torchRadius));
+    torchAttenuation = torchAttenuation * torchAttenuation; // smooth quadratic falloff
+    float torchNdotL = max(dot(norm, normalize(toTorch)), 0.15); // soft wrap lighting on voxels
+    float3 torchLight = torchColor * torchAttenuation * torchNdotL * 2.2;
+
+    // Total light combines direct sun + atmospheric sky + handheld torch, multiplied by face shading and vertex AO
+    float3 totalLight = (ambientSky_lit + directSun) * (faceShade * input.ao) + torchLight;
     float3 lit = input.color * totalLight;
 
     // Distance fog with Veloren aerial perspective
@@ -290,13 +306,29 @@ void Renderer::BeginFrame(const Camera& camera) {
     XMMATRIX view = camera.GetViewMatrix();
     XMMATRIX proj = camera.GetProjectionMatrix(aspect);
 
+    XMFLOAT3 camPos = camera.GetPosition();
+    XMFLOAT3 forward = camera.GetForwardVector();
+    XMFLOAT3 right   = camera.GetRightVector();
+    XMFLOAT3 up      = camera.GetUpVector();
+
+    // Position torch light slightly offset from camera (held in right hand, slightly forward and down)
+    XMFLOAT3 torchPos = {
+        camPos.x + forward.x * 0.5f + right.x * 0.3f - up.x * 0.2f,
+        camPos.y + forward.y * 0.5f + right.y * 0.3f - up.y * 0.2f,
+        camPos.z + forward.z * 0.5f + right.z * 0.3f - up.z * 0.2f
+    };
+
     CBPerFrame cb{};
-    cb.viewProj  = XMMatrixTranspose(view * proj);
-    cb.cameraPos = camera.GetPosition();
-    cb.fogStart  = m_fogStart;
-    cb.lightDir  = XMFLOAT3(-0.45f, -0.70f, -0.55f);
-    cb.fogEnd    = m_fogEnd;
-    cb.fogColor  = m_fogColor;
+    cb.viewProj    = XMMatrixTranspose(view * proj);
+    cb.cameraPos   = camPos;
+    cb.fogStart    = m_fogStart;
+    cb.lightDir    = XMFLOAT3(-0.45f, -0.70f, -0.55f);
+    cb.fogEnd      = m_fogEnd;
+    cb.fogColor    = m_fogColor;
+    cb.torchPos    = torchPos;
+    cb.torchRadius = 24.0f;                             // Warm handheld torch illumination radius (voxels)
+    cb.torchColor  = XMFLOAT3(1.00f, 0.65f, 0.30f);     // Vibrant warm orange flame torch light
+    cb.padding     = 0.0f;
 
     m_context->UpdateSubresource(m_constantBuffer.Get(), 0, nullptr, &cb, 0, 0);
 
