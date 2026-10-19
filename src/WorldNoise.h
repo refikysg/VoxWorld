@@ -20,6 +20,7 @@ struct WorldNoise {
     FastNoiseLite mountainNoise;
     FastNoiseLite riverNoise;
     FastNoiseLite riverWarp;
+    FastNoiseLite riverWidthNoise;
 
     // Cave 3D noise channels (Minecraft-style 3D noodle tunnels)
     FastNoiseLite caveNoise1;
@@ -58,6 +59,13 @@ struct WorldNoise {
         riverWarp.SetFrequency(0.004f);
         riverWarp.SetDomainWarpAmp(25.0f);
         riverWarp.SetSeed(seed + 250);
+
+        // River width variation: modulates river width naturally (forming wide bays, lakes, and narrows)
+        riverWidthNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        riverWidthNoise.SetFrequency(0.0018f);
+        riverWidthNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
+        riverWidthNoise.SetFractalOctaves(2);
+        riverWidthNoise.SetSeed(seed + 280);
 
         // 4. Caves: Minecraft-style 3D noodle worm tunnels
         // Stretched in Y so tunnels have gentle, climbable slopes/steps
@@ -112,10 +120,20 @@ struct WorldNoise {
         riverWarp.DomainWarp(rwx, rwz);
         float r = std::abs(riverNoise.GetNoise(rwx, rwz));
 
-        // Veloren-scale river dimensions:
-        // Grand, wide river channel (~16 blocks wide) inside a broad valley basin (~30 blocks wide)
-        constexpr float RIVER_VALLEY_WIDTH = 0.085f;
-        constexpr float RIVER_WATER_WIDTH  = 0.045f;
+        // Real-life dynamic river width:
+        // Modulated along the river's path: some sections narrow into winding straits (~12 blocks wide),
+        // while other bends expand into wide grand curves, river basins, and lake-like bays (~28-36 blocks wide).
+        float widthNoise = riverWidthNoise.GetNoise(rwx * 0.8f, rwz * 0.8f); // in [-1.0..1.0]
+        // Base width multiplier ranges from 0.75x up to 2.2x at wide curves/bays
+        float widthMult = 1.0f + widthNoise * 0.55f;
+        if (widthNoise > 0.2f) {
+            // Emphasize dramatic wide sections (river bends, basins, estuaries)
+            float bayFactor = (widthNoise - 0.2f) / 0.8f;
+            widthMult += bayFactor * bayFactor * 0.70f;
+        }
+
+        const float riverWaterWidth  = 0.045f * widthMult;
+        const float riverValleyWidth = 0.085f * widthMult;
 
         // 3. Valley blending: within the river valley, smooth out rigid terracing steps
         // so the river flows through a natural, continuous geological valley basin
@@ -127,8 +145,8 @@ struct WorldNoise {
         float terracedHeight = (stepBase + stepSmooth) * STEP_HEIGHT;
 
         float valleyFactor = 0.0f;
-        if (r < RIVER_VALLEY_WIDTH) {
-            float vt = r / RIVER_VALLEY_WIDTH; // 0 at river center, 1 at valley rim
+        if (r < riverValleyWidth) {
+            float vt = r / riverValleyWidth; // 0 at river center, 1 at valley rim
             // Veloren Hermite curve for gentle valley slope
             valleyFactor = 1.0f - (vt * vt * (3.0f - 2.0f * vt));
         }
@@ -137,25 +155,25 @@ struct WorldNoise {
         float originalHeight = terracedHeight * (1.0f - valleyFactor * 0.75f) + rawHeight * (valleyFactor * 0.75f);
 
         // Valley carve: carves 2 to 4 blocks into the landscape before water begins
-        // This creates distinct riverbanks/riverbeds that cut 2 to 4 blocks deep into the terrain
-        float valleyCarve = valleyFactor * 3.0f; // 2 to 4 block carve depth along the river corridor
+        // In wide curves/bays, the valley broadens gracefully into the landscape
+        float valleyCarve = valleyFactor * 3.0f;
         originalHeight -= valleyCarve;
 
         float height = originalHeight;
         float waterHeight = static_cast<float>(SEA_LEVEL);
         float riverFactor = 0.0f;
 
-        if (r < RIVER_WATER_WIDTH) {
-            float t = r / RIVER_WATER_WIDTH; // 0 at center, 1 at water edge
+        if (r < riverWaterWidth) {
+            float t = r / riverWaterWidth; // 0 at center, 1 at water edge
             // Veloren Hermite cross-section: 1.0 at center, smoothly reaching 0 at banks
             float nearCenter = 1.0f - (t * t * (3.0f - 2.0f * t));
 
             // Water surface rests inside the carved valley (with 1-2 blocks of exposed bank above water)
             float localRiverWater = originalHeight - 0.5f;
 
-            // Riverbed drops beneath the water surface for its normal navigable depth (2 to 3 blocks)
-            constexpr float RIVER_DEPTH = 2.5f;
-            float bedDepth = nearCenter * RIVER_DEPTH;
+            // Riverbed depth: slightly deeper in wide curves/bays (2.5 to 3.5 blocks)
+            float riverDepth = 2.5f + (widthMult > 1.2f ? 0.8f : 0.0f);
+            float bedDepth = nearCenter * riverDepth;
             height = localRiverWater - bedDepth;
 
             // Water fills the channel completely
