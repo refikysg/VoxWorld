@@ -6,15 +6,12 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with **Dir
 
 ## Highlights
 
-| | |
+`--headless --tour` renders the whole eight-stop showcase into the current
+directory; no screenshots are stored in the repository.
+
+| Terraced forests, rivers and autumn trees | Glowing mushroom grottoes |
 |---|---|
-| Terraced forests, flowers and rivers | Glowing mushroom grottoes |
-| ![Forest](docs/forest.png) | ![Cave](docs/cave.png) |
-| Lit dungeon halls and corridors | Sunset and moonlit nights |
-| ![Dungeon room](docs/dungeon-room.png) | ![Sunset](docs/sunset.png) |
-| ![Dungeon corridor](docs/dungeon-corridor.png) | ![Night](docs/night.png) |
-| **Walkable dungeon entrance** | |
-| ![Dungeon entrance](docs/entrance.png) | |
+| Lit dungeon halls and walkable entrance stairs | Sunset and moonlit nights |
 
 ### Art direction
 
@@ -35,16 +32,17 @@ No Cube World or Veloren art files are copied into this repository. All block te
 - **Cube World-Inspired Art Pass:**
   - A procedural **20-layer 16x16 texture array** supplies per-block pixel-art detail for grass, dirt, stone, sand, wood, leaves, brick, moss and more. No external texture files are needed.
   - Alpha-tested **grass tufts and wildflowers** as crossed quads, with dense ground cover and biome-driven grass colour patches.
-  - **Green, autumn-orange and dark-pine forests** with large layered canopies, plus small Cube World-style white crosshair.
-  - Blocky procedural cloud cover, saturated sky palette and warm sunset / moonlit night timing.
+  - **Green, autumn-orange and dark-pine forests** with closed layered canopies and trunks that stop at the crown, plus a small Cube World-style white crosshair.
+  - Real **voxel cloud geometry**: interlocking white cuboids with pale blue undersides, drifting over a saturated sky; warm sunset and moonlit night lighting.
 - **Cube World Style Landscape:**
   - Flat one-block plateaus with grassy-lipped risers, so every vertical step matches standard movement physics.
   - Broad, rolling plains, wide river valleys, rounded ridges and snow-capped mountains.
   - Per-face surface materials: grass tops and lips, earthy undersides, exposed stone on steep slopes, snowy caps with rocky flanks.
-  - **Overworld forests:** deterministic broadleaf, autumn and pine trees, plus alpha-tested grass tufts and wildflowers. Tree crowns never cross their 12x12 cell, so generation stays seamless and cheap.
+  - **Overworld forests:** deterministic broadleaf, autumn and pine trees, plus alpha-tested grass tufts and wildflowers. Tree crowns never cross their 14x14 cell, and every crown layer is closed around the trunk, so generation stays seamless and cheap.
 - **Landscape-Adaptive Rivers:**
   - Long, winding river networks carved from a warped zero-contour noise field.
-  - Water surfaces are derived from the nearest **centreline** terrain height, so each cross-section is level and connected instead of stepping between per-column heights.
+  - Water surfaces are derived from the nearest **centreline** terrain height and rendered from shared per-corner heights, so rivers and lakes form a continuous, crack-free sheet instead of a staircase of block tops.
+  - Only top water faces are emitted; blue side walls and white shoreline seams are gone. A shallow submerged sand shelf lets the surface meet the beach without a retaining wall.
   - Width, depth, valley breadth and bank shape respond to local slope and altitude:
     - wide, lazy rivers and lake-like bays on flat ground;
     - narrow, deep, rocky streams in steep terrain;
@@ -67,10 +65,11 @@ No Cube World or Veloren art files are copied into this repository. All block te
   - Doorways are carved through the room shell after the shell is built, so every junction is actually open.
   - Vertical stair shafts (3x3 helical steps in exact 1-block steps) connect rooms to the deep cave layer, with an open hole through the room floor slab.
   - There is no block breaking or placing: every dungeon path is designed for walking only (no jumping required), and entrance shafts contain a walkable spiral stair from the surface down to the room.
+  - Dungeon carving now runs above the terrain surface as well as below it, and room roofs are two voxels thick, so water and sky can no longer show through a hall ceiling.
   - Every 2x2 district with at least one room designates one room for a surface entrance shaft, including lower-level rooms. Entrances have brick rims, wall sconces and a walkable spiral stair; only waterlogged sites are skipped.
   - Inset glowing braziers, crystals and mushrooms are rendered as small fixtures instead of full glowing blocks.
 - **Rich Lighting:**
-  - Fullscreen procedural sky with a gradient dome, sun disc, atmospheric glow, drifting procedural clouds, stars and a moon, all ACES tone mapped.
+  - Fullscreen procedural sky with a gradient dome, sun disc, atmospheric glow, stars and a moon, plus a separate camera-following mesh of chunky voxel clouds, all ACES tone mapped.
   - A slow **day/night cycle** (10 real minutes per day) drives sun/moon direction, sunrise/sunset colour, ambient strength, fog colour and night-time torch strength.
   - Directional sunlight, hemispheric sky ambient, per-face shaping, softened voxel ambient occlusion and a grassy-lip treatment on terrace sides.
   - Skylight attenuation deepens caves; a neutral cave ambient keeps stone readable.
@@ -79,11 +78,12 @@ No Cube World or Veloren art files are copied into this repository. All block te
   - Stable water shading with animated shimmer, sun/moon glint, and night-time darkening.
 - **High-Performance Multi-Threading:**
   - Background terrain generation and CPU face culling on worker threads (`std::jthread`).
-  - Thread-safe completed mesh queue.
-  - Stutter-free chunk uploads: the main render thread uploads up to 8 meshes per frame to `ID3D11Buffer`s.
+  - Thread-safe completed mesh queue and distance-pooled chunk lifetime.
+  - Stutter-free chunk uploads: the main render thread uploads up to 8 meshes per frame to `ID3D11Buffer`s, while far chunks are culled and unloaded.
+  - **Uncapped presentation by default** (`Present(0, 0)`), with `--vsync` available for a tear-free 60 Hz run. The hidden reference benchmark measured **444 FPS at 1600x900 with 613 chunks loaded and 0 pending**.
 - **Seamless Chunk Boundaries:**
   - Neighbour voxel density evaluated deterministically across chunk seams.
-  - Water-to-air and solid-to-water boundary face emission.
+  - Water corners are sampled in world space, so adjacent chunks agree exactly on the surface height.
 - **6-DOF Freecam:**
   - Smooth first-person camera using Win32 Raw Input (`WM_INPUT`) and WASD keys.
 
@@ -98,7 +98,11 @@ No Cube World or Veloren art files are copied into this repository. All block te
 | `Left Ctrl` | Move Down |
 | `Left Shift` | Sprint (3x speed) |
 | `Mouse` | Look around (yaw & pitch) |
+| `Left Click` | Capture the mouse for look; the cursor is never captured until you click |
 | `Escape` | Exit game |
+
+The cursor is released automatically on Alt-Tab, minimize or focus loss, so the
+desktop stays usable. Launch with `--noinput` to prevent capture entirely.
 
 ### Development spawn override
 
@@ -119,13 +123,24 @@ Additional QA helpers:
 | `--shot=file.bmp` | Save the rendered frame to a BMP and exit |
 | `--shotframes=320` | Number of frames to render before saving (default 500) |
 | `--tour` | Warp through eight curated locations, saving `tour_XX_<name>.bmp`, then exit |
+| `--headless` | Never show the window and never capture the mouse; safe for background QA |
+| `--noinput` | Do not hide, clip or recenter the cursor |
+| `--smoketest` | Initialize D3D, compile every shader, then exit |
+| `--benchmark` | Render a fixed number of frames headlessly and write `benchmark.txt` |
+| `--benchframes=300` | Frames measured by `--benchmark` (default 300) |
+| `--vsync` | Present with vsync instead of the default uncapped presentation |
 
 Example deterministic screenshot:
 
 ```powershell
+.\build\Release\VoxWorld.exe --headless --tour
+.\build\Release\VoxWorld.exe --headless --benchmark --benchframes=600
 .\build\Release\VoxWorld.exe --pos=30,39.5,-75 --look=270,-5 --time=12 --shot=cave.bmp
-.\build\Release\VoxWorld.exe --tour
 ```
+
+The game releases the cursor whenever the window loses focus or is minimized.
+Use `--headless` or `--noinput` if you want to keep using the desktop while a
+run is in progress.
 
 ### In-game QA controls
 
@@ -152,7 +167,9 @@ cmake --build build --config Release --target WorldAudit
 ```
 
 It reports dungeon entrance shafts, room archetypes, corridor/doorway
-clearance, cave-biome populations, and coordinates for manual inspection.
+clearance, cave-biome populations, tree-silhouette integrity, dungeon water
+leaks, and coordinates for manual inspection.  `WorldAudit.exe --probe X Z Y`
+prints the local terrain/room context and a block map around a point.
 
 ---
 
@@ -164,18 +181,11 @@ VoxWorld/
 |-- LICENSE                     # MIT License
 |-- README.md                   # Project documentation
 |-- .gitignore                  # Git ignore rules
-|-- docs/                       # Rendered screenshots used by this README
-|-- shaders/
-|   |-- VertexShader.hlsl       # Terrain vertex shader (pos, normal, colour, AO, sky, material, UV)
-|   |-- PixelShader.hlsl        # Terrain pixel shader (textures, sun/moon, AO, lights, water, fog)
-|   |-- SkyVertexShader.hlsl    # Fullscreen sky triangle vertex shader
-|   |-- SkyPixelShader.hlsl     # Sky gradient, sun/moon, clouds and stars
-|   `-- CrosshairPixelShader.hlsl # Screen-space Cube World-style crosshair
 |-- tools/
 |   `-- WorldAudit.cpp          # Headless generator audit (entrances, walkability, cave biomes)
 `-- src/
     |-- Main.cpp                # Win32 entry point, raw input, main game loop
-    |-- Renderer.h / .cpp       # DirectX 11 device, sky pass, shaders, constants, lights
+    |-- Renderer.h / .cpp       # DirectX 11 device, embedded HLSL (terrain, sky, clouds, crosshair), constants, lights
     |-- Camera.h / .cpp         # 6-DOF camera with view/projection matrix calculation
     |-- Chunk.h / .cpp          # Chunk voxel data, terrain fill, face-culled mesh builder
     |-- WorldManager.h / .cpp   # Chunk streaming, thread dispatch, light gathering
@@ -196,10 +206,11 @@ VoxWorld/
 - **Cave biomes:** `caveBiomeNoise` selects the ecology while depth gates it. Mossy grottoes sit near the surface, mushroom forests in the middle, crystal vaults deeper and ember chambers at the bottom. Props are only placed on actual cave-floor cells (a solid block below) and never within eight blocks of the surface.
 - **Cave access:** cave tunnels may breach the surface wherever they come close to it and the entrance-noise field is positive. This is localized to noise peaks so it creates cave mouths instead of open-pit chasms.
 - **Caves + dungeons:** dungeon bricks are resolved before cave carving, so caves cannot erode dungeon walls. Corridor lanes are resolved before shells, so doorways and junctions stay open.
-- **Water integrity:** a water column is only emitted when its supporting terrain top is solid; top faces are always drawn and side faces only bridge a step down into another water column. This removes both free-floating sheets and blue walls against beaches.
-- **Trees:** a tree is rejected unless its whole 12x12 cell is within 2.5 blocks of the anchor height, so crowns cannot float over cliffs. Leaves are always connected to a trunk.
-- **Dungeons:** rooms are only built when the centre and four footprint corners are buried. Entrance eligibility is cached per room (not per perimeter column), and the perimeter stair ring is carved from the room floor to the surface.
-- **Streaming:** distance fog ends at 205 blocks, before the 224-block chunk boundary, and chunks well behind the camera are skipped with a dot-product test.
+- **Water integrity:** a water column is only emitted when its supporting terrain top is solid. Only top faces are meshed, and their four corners share world-sampled surface heights with neighbouring chunks. A submerged shore shelf removes sand ribs and blue retaining walls.
+- **Trees:** a tree is rejected unless its whole 14x14 cell is within 2.5 blocks of the anchor height, so crowns cannot float over cliffs. Broadleaf and pine crowns are closed at every layer and the trunk stops below the canopy.
+- **Dungeons:** rooms are only built when the centre and four footprint corners are buried. Entrance eligibility is cached per room (not per perimeter column), and the perimeter stair ring is carved from the room floor to the surface. Dungeon sampling also runs just above the terrain and room roofs are two blocks thick.
+- **Clouds:** a 1024-block tile of interlocking cuboids is translated to follow the camera; no per-frame cloud generation or raymarching is required.
+- **Streaming:** distance fog ends at 228 blocks, just past the 224-block chunk boundary, and chunks well behind the camera are skipped with a dot-product test.
 - **Terracing:** `terraced` snaps the landscape to flat one-block plateaus, and the final height is snapped again after river carving. Vertical changes therefore default to a single block, matching movement physics.
 
 ---

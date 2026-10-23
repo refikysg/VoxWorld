@@ -14,8 +14,8 @@
 using namespace DirectX;
 
 // ---- Embedded shader source ------------------------------------------------
-// The shaders/ directory contains matching copies for reference; the embedded
-// versions are authoritative so the executable also runs outside the repo.
+// All HLSL lives here and is compiled at startup, so the executable has no
+// external shader or asset dependencies.
 static const char* g_vsSource = R"HLSL(
 struct VSInput {
     float3 pos      : POSITION;
@@ -113,11 +113,25 @@ float4 main(PSInput input) : SV_TARGET {
     float3 toEye = normalize(cameraPos - input.worldPos);
 
     // ---- Emissive blocks (glow crystals, lava) ---------------------------
-    if (input.material > 1.5) {
+    if (input.material > 1.5 && input.material < 2.5) {
         float pulse = 0.90 + 0.10 * sin(time * 2.4 + input.worldPos.x * 0.7 +
                                          input.worldPos.y * 1.3 + input.worldPos.z * 0.4);
         float3 emission = input.color * (1.35 * pulse);
         return float4(Finish(emission, input.worldPos), 1.0);
+    }
+
+    // ---- Voxel clouds -----------------------------------------------------
+    // Drawn as actual cuboids rather than a painted sky layer.  Bright chalk
+    // white tops, pale blue-grey undersides: the two-tone reading is the
+    // signature of Cube World's cloud bank.
+    if (input.material > 2.5) {
+        float3 n = normalize(input.normal);
+        float up = saturate(n.y * 0.5 + 0.5);
+        float3 cloud = lerp(float3(0.52, 0.62, 0.80),
+                            float3(1.34, 1.35, 1.36), up);
+        cloud += sunColor * (0.03 + up * 0.06);
+        cloud *= (1.0 - saturate(padding2.x) * 0.74);
+        return float4(ACESFilm(cloud), 1.0);
     }
 
     // ---- Water ------------------------------------------------------------
@@ -159,7 +173,7 @@ float4 main(PSInput input) : SV_TARGET {
     float3 ambient = lerp(groundColor, skyColor, skyExposure) * ambientStrength;
 
     float skylightFactor = pow(max(input.skylight, 0.0), 1.35);
-    float3 directSun = sunColor * ndotl * 0.85 * skylightFactor;
+    float3 directSun = sunColor * ndotl * 0.98 * skylightFactor;
     float3 ambientLit = ambient * lerp(0.18, 1.0, skylightFactor);
 
     // Cube World / Veloren style per-face shaping.
@@ -179,11 +193,11 @@ float4 main(PSInput input) : SV_TARGET {
 
     // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
     // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.105, 0.115, 0.135) * (1.0 - skylightFactor);
+    float3 caveAmbient = float3(0.090, 0.100, 0.120) * (1.0 - skylightFactor);
     // Underground, add a little local stone visibility so dungeon shapes and
     // brickwork remain readable away from the warm brazier pools.  Neutral
     // grey rather than blue keeps the stone from reading as underwater.
-    caveAmbient *= (1.0 + padding * 0.65);
+    caveAmbient *= (1.0 + padding * 0.60);
 
     // Ambient sky light is hemispheric: do not multiply it by the harsh
     // directional face shade, or every wall facing away from the sun turns
@@ -209,7 +223,11 @@ float4 main(PSInput input) : SV_TARGET {
 
     float4 tex = blockTex.Sample(blockSampler, float3(input.uv, input.texId));
     clip(tex.a - 0.45);
-    float3 albedo = input.color * tex.rgb * 1.16;
+    float3 albedo = input.color * tex.rgb * 1.18;
+    // Cube World's palette is deliberately saturated: keep the lush greens
+    // vivid instead of letting ACES and fog wash them into olive grey.
+    float luma = dot(albedo, float3(0.299, 0.587, 0.114));
+    albedo = lerp(float3(luma, luma, luma), albedo, 1.16);
     return float4(Finish(albedo * total, input.worldPos), 1.0);
 }
 )HLSL";
@@ -311,40 +329,108 @@ float4 main(VSOut input) : SV_TARGET {
     float starHash = frac(sin(dot(starCell, float3(12.9898, 78.233, 37.719))) * 43758.5453);
     float star = smoothstep(0.9974, 0.9994, starHash) * night * saturate(dir.y * 3.0);
     float twinkle = 0.78 + 0.22 * sin(time * 3.0 + starHash * 60.0);
-    // Stars fade behind cloud cover.
-    float3 cloudCol = float3(0.0, 0.0, 0.0);
-    float cloud = 0.0;
-    if (dir.y > 0.01) {
-        float2 cp = dir.xz / max(dir.y, 0.06);
-        cp = cp * 1.35 + float2(time * 0.004, time * 0.002);
-        float n = 0.0;
-        float amp = 0.55;
-        for (int o = 0; o < 3; ++o) {
-            float2 ii = floor(cp);
-            float2 ff = frac(cp);
-            ff = ff * ff * (3.0 - 2.0 * ff);
-            float a = frac(sin(dot(ii, float2(127.1, 311.7))) * 43758.5453);
-            float b = frac(sin(dot(ii + float2(1,0), float2(127.1, 311.7))) * 43758.5453);
-            float c = frac(sin(dot(ii + float2(0,1), float2(127.1, 311.7))) * 43758.5453);
-            float d = frac(sin(dot(ii + float2(1,1), float2(127.1, 311.7))) * 43758.5453);
-            n += amp * lerp(lerp(a, b, ff.x), lerp(c, d, ff.x), ff.y);
-            cp *= 2.03;
-            amp *= 0.5;
-        }
-        n = floor(n * 6.0) / 6.0;
-        cloud = smoothstep(0.50, 0.520, n) * smoothstep(0.04, 0.20, dir.y);
-        float cloudT = smoothstep(0.50, 0.64, n);
-        float3 litCloud = lerp(float3(0.58, 0.69, 0.86), float3(1.00, 1.00, 1.00), cloudT);
-        litCloud = lerp(litCloud, litCloud + sunColor * 0.10, 0.5);
-        litCloud *= (1.0 - night * 0.82);
-        cloudCol = litCloud;
-    }
-    col = lerp(col, cloudCol, cloud * 0.86);
-    col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95 * (1.0 - cloud);
+    // Clouds are real voxel geometry (see Renderer::BuildCloudMesh) and are
+    // drawn after the sky, so the sky shader only has to handle the gradient,
+    // sun/moon and stars.
+    col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95;
 
     return float4(ACESFilm(col * 0.95), 1.0);
 }
 )HLSL";
+
+bool Renderer::BuildCloudMesh() {
+    // A 1024x1024 tile of blocky cumulus.  The tile is translated with the
+    // camera at draw time, so the cloud bank is endless without generating
+    // any per-frame geometry.  Each cloud is a handful of deliberately
+    // axis-aligned cuboids, not a smooth noise surface.
+    static constexpr float FV[6][4][3] = {
+        {{1,0,1},{1,1,1},{1,1,0},{1,0,0}},
+        {{0,0,0},{0,1,0},{0,1,1},{0,0,1}},
+        {{0,1,1},{0,1,0},{1,1,0},{1,1,1}},
+        {{0,0,0},{0,0,1},{1,0,1},{1,0,0}},
+        {{0,0,1},{0,1,1},{1,1,1},{1,0,1}},
+        {{1,0,0},{1,1,0},{0,1,0},{0,0,0}},
+    };
+    static constexpr float FN[6][3] = {
+        {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1},
+    };
+
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    vertices.reserve(4096);
+    indices.reserve(6144);
+
+    auto addBox = [&](float cx, float cy, float cz,
+                      float sx, float sy, float sz) {
+        for (int face = 0; face < 6; ++face) {
+            uint32_t base = static_cast<uint32_t>(vertices.size());
+            for (int v = 0; v < 4; ++v) {
+                Vertex vert{};
+                vert.position = {cx + (FV[face][v][0] - 0.5f) * sx,
+                                 cy + (FV[face][v][1] - 0.5f) * sy,
+                                 cz + (FV[face][v][2] - 0.5f) * sz};
+                vert.normal = {FN[face][0], FN[face][1], FN[face][2]};
+                vert.color = {1.0f, 1.0f, 1.0f};
+                vert.ao = 1.0f;
+                vert.skylight = 1.0f;
+                vert.material = 3.0f;
+                vert.texId = 0.0f;
+                vert.uv = {0.0f, 0.0f};
+                vertices.push_back(vert);
+            }
+            indices.push_back(base + 0);
+            indices.push_back(base + 1);
+            indices.push_back(base + 2);
+            indices.push_back(base + 0);
+            indices.push_back(base + 2);
+            indices.push_back(base + 3);
+        }
+    };
+
+    auto hash = [](uint32_t x) {
+        x ^= x >> 16; x *= 0x7FEB352Du;
+        x ^= x >> 15; x *= 0x846CA68Bu;
+        x ^= x >> 16;
+        return x;
+    };
+
+    for (int gz = -8; gz <= 7; ++gz) {
+        for (int gx = -8; gx <= 7; ++gx) {
+            uint32_t h = hash(static_cast<uint32_t>(gx) * 73856093u ^
+                              static_cast<uint32_t>(gz) * 19349663u ^ 0xC10D5u);
+            if (h % 100u >= 46u) continue;
+
+            float cx = static_cast<float>(gx * 64) + 12.0f +
+                       static_cast<float>((h >> 7) % 40u);
+            float cz = static_cast<float>(gz * 64) + 12.0f +
+                       static_cast<float>((h >> 13) % 40u);
+            float base = 152.0f + static_cast<float>((h >> 19) % 11u);
+
+            // A small pile of interlocking cuboids, not one flat roof slab:
+            // wide base, two offset shoulders and a little crown.  The
+            // stepped silhouette and two-tone faces read as cumulus.
+            addBox(cx, base + 5.0f, cz,
+                   16.0f + static_cast<float>((h >> 3) % 3u) * 4.0f, 10.0f,
+                   14.0f + static_cast<float>((h >> 5) % 3u) * 4.0f);
+            addBox(cx + ((h & 1u) ? 8.0f : -8.0f), base + 11.0f,
+                   cz + ((h & 2u) ? 5.0f : -5.0f),
+                   12.0f, 8.0f, 11.0f);
+            addBox(cx + ((h & 4u) ? -9.0f : 9.0f), base + 10.0f,
+                   cz + ((h & 8u) ? -7.0f : 7.0f),
+                   9.0f, 7.0f, 9.0f);
+            addBox(cx + ((h & 32u) ? 3.0f : -3.0f), base + 16.0f,
+                   cz + ((h & 64u) ? 2.0f : -2.0f),
+                   8.0f, 6.0f, 8.0f);
+            if ((h & 16u) == 0u) {
+                addBox(cx + 4.0f, base + 21.0f, cz - 3.0f,
+                       6.0f, 5.0f, 6.0f);
+            }
+        }
+    }
+
+    m_cloudMesh = CreateChunkBuffers(vertices, indices);
+    return m_cloudMesh.indexCount > 0;
+}
 
 bool Renderer::Initialize(HWND hwnd, int width, int height) {
     m_width  = width;
@@ -355,6 +441,7 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
     if (!CompileShaders())                return false;
     if (!CreateConstantBuffer())          return false;
     if (!CreateTextureAtlas())            return false;
+    if (!BuildCloudMesh())                return false;
     SetupRasterizer();
 
     return true;
@@ -855,9 +942,9 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     if (useMoon)
         sunColor = scale3(moonColor, 0.34f);
 
-    XMFLOAT3 daySky   = {0.34f, 0.52f, 0.84f};
-    XMFLOAT3 nightSky = {0.14f, 0.19f, 0.34f};
-    XMFLOAT3 duskSky  = {0.95f, 0.50f, 0.22f};
+    XMFLOAT3 daySky   = {0.24f, 0.53f, 0.96f};
+    XMFLOAT3 nightSky = {0.085f, 0.115f, 0.255f};
+    XMFLOAT3 duskSky  = {0.98f, 0.48f, 0.17f};
     XMFLOAT3 skyColor = mix3(nightSky, daySky, day);
     skyColor = mix3(skyColor, duskSky, twilight * 0.90f);
 
@@ -890,7 +977,7 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.sunDir       = lightDir;
     cb.sunColor     = sunColor;
     cb.skyColor     = skyColor;
-    cb.ambientStrength = 0.58f + 0.34f * day + 0.22f * twilight;
+    cb.ambientStrength = 0.64f + 0.28f * day + 0.18f * twilight;
     cb.groundColor  = groundColor;
     cb.padding      = m_underground ? 1.0f : 0.0f; // underground flag for fog
     cb.padding2     = XMFLOAT3(night, m_timeOfDay, twilight);
@@ -911,8 +998,8 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     // becomes the player's main light source.  Without this boost, the deep
     // cave networks would be almost unreadable.  It also picks up a little
     // strength after sunset.
-    float torchRadius    = m_underground ? 20.0f : 12.0f;
-    float torchIntensity = m_underground ? 1.55f : 0.55f + night * 0.20f;
+    float torchRadius    = m_underground ? 16.0f : 12.0f;
+    float torchIntensity = m_underground ? 1.05f : 0.50f + night * 0.18f;
 
     int lightCount = 0;
     cb.lightPos[lightCount]   = XMFLOAT4(torchPos.x, torchPos.y, torchPos.z, torchRadius);
@@ -929,6 +1016,7 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     }
     cb.lightCount = lightCount;
 
+    m_cb = cb;
     m_context->UpdateSubresource(m_constantBuffer.Get(), 0, nullptr, &cb, 0, 0);
 
     // Bind pipeline state
@@ -940,8 +1028,9 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     m_context->PSSetShaderResources(0, 1, &atlasView);
     m_context->PSSetSamplers(0, 1, m_textureSampler.GetAddressOf());
 
-    // Sky first, then restore the terrain pipeline.
+    // Sky first, then the blocky cloud bank, then the chunk stream.
     DrawSky();
+    DrawClouds();
 }
 
 void Renderer::DrawOverlay() {
@@ -965,7 +1054,8 @@ void Renderer::DrawOverlay() {
 }
 
 void Renderer::EndFrame() {
-    m_swapChain->Present(1, 0);
+    // Uncapped by default.  Vsync can be restored from the command line.
+    m_swapChain->Present(m_vsync ? 1u : 0u, 0);
 }
 
 ChunkGPUData Renderer::CreateChunkBuffers(const std::vector<Vertex>& vertices,
@@ -1008,6 +1098,37 @@ void Renderer::DrawChunk(const ChunkGPUData& data) {
     m_context->IASetVertexBuffers(0, 1, data.vertexBuffer.GetAddressOf(), &stride, &offset);
     m_context->IASetIndexBuffer(data.indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     m_context->DrawIndexed(data.indexCount, 0, 0);
+}
+
+void Renderer::DrawClouds() {
+    if (!m_cloudMesh.vertexBuffer || m_cloudMesh.indexCount == 0) return;
+
+    // The cloud tile is 1024 blocks square and repeats on that period.  Draw
+    // a 3x3 neighbourhood around the player so the bank is endless and the
+    // 1024-block recentre is invisible: the replacement copy occupies exactly
+    // the same world positions.  A slow ±24 block drift keeps it alive.
+    const float period = 1024.0f;
+    float baseX = std::floor(m_cameraPos.x / period) * period;
+    float baseZ = std::floor(m_cameraPos.z / period) * period;
+    float driftX = std::sin(m_time * 0.013f) * 24.0f;
+    float driftZ = std::cos(m_time * 0.009f) * 18.0f;
+
+    CBPerFrame cb = m_cb;
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float ox = baseX + dx * period + driftX;
+            float oz = baseZ + dz * period + driftZ;
+            XMMATRIX cloudVP = XMMatrixTranslation(ox, 0.0f, oz) *
+                               XMLoadFloat4x4(&m_viewProj);
+            cb.viewProj = XMMatrixTranspose(cloudVP);
+            m_context->UpdateSubresource(m_constantBuffer.Get(), 0, nullptr,
+                                         &cb, 0, 0);
+            DrawChunk(m_cloudMesh);
+        }
+    }
+
+    // Restore the normal camera transform before terrain is drawn.
+    m_context->UpdateSubresource(m_constantBuffer.Get(), 0, nullptr, &m_cb, 0, 0);
 }
 
 void Renderer::Resize(int width, int height) {

@@ -45,6 +45,9 @@ private:
     int m_chunkZ;
     std::array<BlockType, CHUNK_VOLUME> m_blocks;
     std::array<int16_t, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_heightMap;
+    // Per-column water surface (TerrainSample::waterHeight) captured during
+    // generation so meshing does not re-sample the terrain profile.
+    std::array<float, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_waterHeight{};
     std::vector<VoxelLight> m_lights;
     int m_maxHeight = 0;
 

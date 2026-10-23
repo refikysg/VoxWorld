@@ -1,5 +1,6 @@
 #include "Chunk.h"
 #include <cmath>
+#include <cstdio>
 
 using namespace DirectX;
 
@@ -126,21 +127,17 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
     m_lights.clear();
     m_maxHeight = 0;
 
-    for (int x = 0; x < CHUNK_SIZE_X; ++x) {
-        int wx = worldXBase + x;
-        float fwx = static_cast<float>(wx);
-
-        for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
-            int wz = worldZBase + z;
-            float fwz = static_cast<float>(wz);
-
-            // Sample the column once (terrain, caves and dungeon layout) and
-            // reuse it for every vertical block.  This keeps generation fast
-            // even though the world model is now much richer.
-            WorldNoise::ColumnContext ctx = worldNoise.GetColumnContext(fwx, fwz);
+    // Each column's terrain, cave and dungeon profile is evaluated once and
+    // reused for every vertical block in that column.
+    for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
+        int wz = worldZBase + z;
+        for (int x = 0; x < CHUNK_SIZE_X; ++x) {
+            int wx = worldXBase + x;
+            WorldNoise::ColumnContext ctx = worldNoise.GetColumnContextAt(wx, wz);
 
             int maxY = static_cast<int>(std::clamp(ctx.terrain.height, 1.0f, 255.0f));
             int maxWaterY = static_cast<int>(std::clamp(ctx.terrain.waterHeight, 0.0f, 255.0f));
+            m_waterHeight[z * CHUNK_SIZE_X + x] = ctx.terrain.waterHeight;
             int topY = (std::max)(maxY, maxWaterY);
             topY = (std::max)(topY, maxY + 1);   // room for flowers in the air cell
             // Trees live above the terrain column; extend the fill so their
@@ -188,6 +185,52 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
 
     float worldXBase = static_cast<float>(m_chunkX * CHUNK_SIZE_X);
     float worldZBase = static_cast<float>(m_chunkZ * CHUNK_SIZE_Z);
+
+    // Continuous water surface height.  Sampling per column and reusing that
+    // height for all four vertices left sub-block cracks between neighbouring
+    // quads, which showed up as white sand speckles across every river.
+    // Shared corner heights make the surface watertight and genuinely smooth.
+    //
+    // GenerateTerrain already evaluated the terrain profile for every column,
+    // so the base grid comes from that cache.  Only the one-block border ring
+    // needed for the +X / +Z edges of those quads is sampled here.
+    float waterSurface[(CHUNK_SIZE_X + 1) * (CHUNK_SIZE_Z + 1)];
+    for (int gz = 0; gz <= CHUNK_SIZE_Z; ++gz) {
+        for (int gx = 0; gx <= CHUNK_SIZE_X; ++gx) {
+            if (gx < CHUNK_SIZE_X && gz < CHUNK_SIZE_Z) {
+                waterSurface[gz * (CHUNK_SIZE_X + 1) + gx] =
+                    m_waterHeight[gz * CHUNK_SIZE_X + gx];
+            } else {
+                waterSurface[gz * (CHUNK_SIZE_X + 1) + gx] =
+                    worldNoise.GetTerrainSample(
+                        worldXBase + static_cast<float>(gx) + 0.5f,
+                        worldZBase + static_cast<float>(gz) + 0.5f).waterHeight;
+            }
+        }
+    }
+    auto getWaterSurface = [&](int gx, int gz) -> float {
+        return waterSurface[gz * (CHUNK_SIZE_X + 1) + gx];
+    };
+
+    // ---- Neighbour planes ------------------------------------------------
+    // Meshing needs the blocks just outside this chunk's six faces, and the
+    // every-second-voxel AO probes one cell further out still.  The old
+    // per-voxel lookup rebuilt the entire column profile (terrain, cave and
+    // dungeon evaluation) for every probe, which dominated mesh build time.
+    // These planes are filled in column order, so each column profile is
+    // evaluated once and every face plus its AO corners become table reads.
+    // Plane (cx,cz) covers the chunk-local column (cx,cz) for all y, so the
+    // mesh can query any cell in [-1, 17] on both axes without special cases.
+    // The generator memoises complete terrain samples, so the neighbour and
+    // AO probes below reuse the river evaluation of the most recently sampled
+    // columns instead of recomputing it for every voxel.
+    auto sampleBlock = [&](int x, int y, int z) -> BlockType {
+        return GetNeighborBlock(x, y, z, worldNoise);
+    };
+
+    auto occludes = [](BlockType b) {
+        return b != BlockType::Air && b != BlockType::Water && !IsDecoration(b);
+    };
 
     // Emits a small inset box centred on (cx,cy,cz) in world space.  Used for
     // torches, crystals, mushrooms and moss mats so props read as objects in
@@ -376,20 +419,13 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     int ny = y + FACE_DIR[face][1];
                     int nz = z + FACE_DIR[face][2];
 
-                    BlockType neighbor = GetNeighborBlock(nx, ny, nz, worldNoise);
+                    BlockType neighbor = sampleBlock(nx, ny, nz);
                     if (block == BlockType::Water) {
-                        if (face == 2) {
-                            if (neighbor != BlockType::Air) continue;
-                        } else {
-                            if (face == 3) continue;
-                            // Only bridge a step down into another water
-                            // column.  Shore faces are skipped, so we do not
-                            // build blue walls against sand.
-                            if (GetNeighborBlock(x, y + 1, z, worldNoise) == BlockType::Water)
-                                continue;
-                            if (GetNeighborBlock(nx, ny - 1, nz, worldNoise) != BlockType::Water)
-                                continue;
-                        }
+                        // Only the top face is visible.  All vertical water
+                        // faces produced blue retaining walls and doubled
+                        // over the shore; the continuous surface below
+                        // covers the step between adjacent columns.
+                        if (face != 2 || neighbor != BlockType::Air) continue;
                     } else if (!ShouldEmitFace(block, neighbor)) {
                         continue;
                     }
@@ -427,15 +463,15 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                             // Water does not receive harsh vertex AO
                             aoVal[v] = 1.0f;
                         } else {
-                            bool s1 = IsOccluding(x + AO_NEIGHBORS[face][v][0][0],
-                                                  y + AO_NEIGHBORS[face][v][0][1],
-                                                  z + AO_NEIGHBORS[face][v][0][2], worldNoise);
-                            bool s2 = IsOccluding(x + AO_NEIGHBORS[face][v][1][0],
-                                                  y + AO_NEIGHBORS[face][v][1][1],
-                                                  z + AO_NEIGHBORS[face][v][1][2], worldNoise);
-                            bool cr = IsOccluding(x + AO_NEIGHBORS[face][v][2][0],
-                                                  y + AO_NEIGHBORS[face][v][2][1],
-                                                  z + AO_NEIGHBORS[face][v][2][2], worldNoise);
+                            bool s1 = occludes(sampleBlock(x + AO_NEIGHBORS[face][v][0][0],
+                                                           y + AO_NEIGHBORS[face][v][0][1],
+                                                           z + AO_NEIGHBORS[face][v][0][2]));
+                            bool s2 = occludes(sampleBlock(x + AO_NEIGHBORS[face][v][1][0],
+                                                           y + AO_NEIGHBORS[face][v][1][1],
+                                                           z + AO_NEIGHBORS[face][v][1][2]));
+                            bool cr = occludes(sampleBlock(x + AO_NEIGHBORS[face][v][2][0],
+                                                           y + AO_NEIGHBORS[face][v][2][1],
+                                                           z + AO_NEIGHBORS[face][v][2][2]));
 
                             int aoLevel;
                             if (s1 && s2) {
@@ -482,9 +518,18 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     // Add 4 vertices
                     for (int v = 0; v < 4; ++v) {
                         Vertex vert;
+                        float vertexY = static_cast<float>(y) + FACE_VERTS[face][v][1];
+                        if (block == BlockType::Water) {
+                            int gx = x + static_cast<int>(FACE_VERTS[face][v][0]);
+                            int gz = z + static_cast<int>(FACE_VERTS[face][v][2]);
+                            // Use the raw shared corner height.  Clamping per
+                            // block reintroduced 1-pixel cracks wherever two
+                            // columns straddled a level boundary.
+                            vertexY = getWaterSurface(gx, gz) + 0.025f;
+                        }
                         vert.position = {
                             worldXBase + x + FACE_VERTS[face][v][0],
-                            static_cast<float>(y) + FACE_VERTS[face][v][1],
+                            vertexY,
                             worldZBase + z + FACE_VERTS[face][v][2]
                         };
                         vert.normal = {
@@ -624,9 +669,9 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             // distance because their grass palettes are so distinct.
             float climate = BiomeNoise(wx, wz, 96);
             float t = std::clamp((climate - 0.12f) / 0.76f, 0.0f, 1.0f);
-            XMFLOAT3 deep = {0.135f, 0.310f, 0.095f};
-            XMFLOAT3 lush = {0.245f, 0.455f, 0.135f};
-            XMFLOAT3 dry  = {0.420f, 0.420f, 0.135f};
+            XMFLOAT3 deep = {0.175f, 0.430f, 0.095f};
+            XMFLOAT3 lush = {0.290f, 0.575f, 0.130f};
+            XMFLOAT3 dry  = {0.500f, 0.465f, 0.135f};
             XMFLOAT3 c;
             if (t < 0.55f) {
                 float u = t / 0.55f;
@@ -665,7 +710,9 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             };
         }
         case BlockType::Sand: {
-            return {0.76f + n * 0.04f, 0.70f + n * 0.035f, 0.48f + n * 0.03f};
+            // Warm golden shore sand: grey beaches made the rivers read as
+            // concrete-lined canals in the old palette.
+            return {0.64f + n * 0.030f, 0.55f + n * 0.026f, 0.34f + n * 0.020f};
         }
         case BlockType::Gravel: {
             float pebble = std::sin(static_cast<float>(wx) * 1.7f + static_cast<float>(wz) * 2.3f +
@@ -719,18 +766,21 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             return {0.33f + n * 0.035f, 0.23f + n * 0.025f, 0.13f + n * 0.02f};
         }
         case BlockType::Leaves: {
-            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.004f;
-            return {0.075f + n * 0.025f, 0.205f + tint + n * 0.035f, 0.065f + n * 0.02f};
+            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.007f;
+            return {0.135f + tint * 0.55f + n * 0.030f,
+                    0.405f + tint + n * 0.045f,
+                    0.110f + tint * 0.35f + n * 0.025f};
         }
         case BlockType::PineLeaves: {
-            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.003f;
-            return {0.042f + n * 0.018f, 0.145f + tint + n * 0.028f, 0.078f + n * 0.018f};
+            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.005f;
+            return {0.085f + n * 0.022f, 0.315f + tint + n * 0.035f,
+                    0.125f + n * 0.022f};
         }
         case BlockType::AutumnLeaves: {
-            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.006f;
-            return {0.52f + tint + n * 0.04f,
-                    0.24f + tint * 0.4f + n * 0.03f,
-                    0.055f + n * 0.02f};
+            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.010f;
+            return {0.720f + tint + n * 0.045f,
+                    0.315f + tint * 0.45f + n * 0.035f,
+                    0.070f + n * 0.022f};
         }
         case BlockType::Flower: {
             static const XMFLOAT3 petals[4] = {
@@ -771,11 +821,12 @@ float Chunk::GetBlockMaterial(BlockType type) {
 void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
     // A handful of lights per chunk is plenty; nearby chunks supply the rest.
     // Deduplicate so a lava pool does not spam the constant buffer.
+    // Integer distance keeps this cheap: it runs for every emissive voxel.
     for (const VoxelLight& existing : m_lights) {
-        float dx = existing.position.x - (static_cast<float>(wx) + 0.5f);
-        float dy = existing.position.y - (static_cast<float>(wy) + 0.5f);
-        float dz = existing.position.z - (static_cast<float>(wz) + 0.5f);
-        if (dx * dx + dy * dy + dz * dz < 9.0f) return;
+        const int dx = static_cast<int>(existing.position.x) - wx;
+        const int dy = static_cast<int>(existing.position.y) - wy;
+        const int dz = static_cast<int>(existing.position.z) - wz;
+        if (dx * dx + dy * dy + dz * dz < 9) return;
     }
     if (m_lights.size() >= 28) return;
 

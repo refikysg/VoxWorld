@@ -32,9 +32,69 @@ const char* BiomeName(WorldNoise::CaveBiome b) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     WorldNoise world;
     world.Initialize(1337);
+
+    if (argc >= 4 && std::string(argv[1]) == "--probe") {
+        const int px = std::atoi(argv[2]);
+        const int pz = std::atoi(argv[3]);
+        const int py = (argc >= 5) ? std::atoi(argv[4]) : 50;
+        WorldNoise::TerrainSample ts = world.GetTerrainSample(
+            static_cast<float>(px) + 0.5f, static_cast<float>(pz) + 0.5f);
+        std::printf("PROBE x=%d z=%d surface=%.1f water=%.1f river=%.2f\n",
+                    px, pz, ts.height, ts.waterHeight, ts.riverFactor);
+        for (int dz = -2; dz <= 2; ++dz) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                int gx = WorldNoise::FloorDiv(px + dx, WorldNoise::DUNGEON_CELL);
+                int gz = WorldNoise::FloorDiv(pz + dz, WorldNoise::DUNGEON_CELL);
+                WorldNoise::DungeonRoom room;
+                if (world.GetRoom(gx, gz, room) && world.RoomSiteOk(room)) {
+                    std::printf("PROBE_ROOM gx=%d gz=%d center=(%d,%d) floor=%d ceil=%d "
+                                "half=(%d,%d) entrance=%d site=1\n",
+                                gx, gz, room.centerX, room.centerZ, room.floorY,
+                                room.ceilY, room.halfX, room.halfZ,
+                                room.entrance ? 1 : 0);
+                }
+            }
+        }
+        for (int y = py + 8; y >= py - 8; --y) {
+            std::printf(" y=%3d ", y);
+            for (int z = pz - 20; z <= pz + 20; ++z) {
+                BlockType b = world.GetVoxelAt(px, y, z);
+                char c = '?';
+                switch (b) {
+                    case BlockType::Air: c = '.'; break;
+                    case BlockType::Water: c = '~'; break;
+                    case BlockType::Grass: c = 'g'; break;
+                    case BlockType::Dirt: c = 'd'; break;
+                    case BlockType::Stone: c = 's'; break;
+                    case BlockType::Sand: c = 'n'; break;
+                    case BlockType::Gravel: c = 'v'; break;
+                    case BlockType::DungeonBrick: c = 'B'; break;
+                    case BlockType::MossyBrick: c = 'M'; break;
+                    case BlockType::Cobblestone: c = 'C'; break;
+                    case BlockType::Brazier: c = 'b'; break;
+                    case BlockType::Lava: c = 'L'; break;
+                    case BlockType::GlowCrystal: c = '*'; break;
+                    default: c = 'x'; break;
+                }
+                std::putchar(c);
+            }
+            std::putchar('\n');
+        }
+        std::printf("MAP y=%d x=%d..%d z=%d..%d (#=solid .=air):\n",
+                    py, px - 20, px + 20, pz - 20, pz + 20);
+        for (int z = pz - 20; z <= pz + 20; ++z) {
+            std::printf(" z=%4d ", z);
+            for (int x = px - 20; x <= px + 20; ++x) {
+                BlockType b = world.GetVoxelAt(x, py, z);
+                std::putchar(b == BlockType::Air ? '.' : '#');
+            }
+            std::putchar('\n');
+        }
+        return 0;
+    }
 
     // ---------------------------------------------------------------------
     // Dungeon audit.
@@ -414,5 +474,82 @@ int main() {
     if (bestScore >= 0)
         std::printf("SHOWCASE_CAVE %d,%d,%d yaw=%d score=%d\n",
                     bestX, bestY, bestZ, bestYaw, bestScore);
+
+    // ---------------------------------------------------------------------
+    // Tree silhouette audit.  Cube World canopies are rounded cuboids with
+    // the trunk buried inside the crown; a trunk poking through the top or a
+    // crown whose leaves float away from the trunk reads as a glitch.
+    // ---------------------------------------------------------------------
+    int treeCount = 0;
+    int trunkAboveCrown = 0;
+    int leafWithoutTrunk = 0;
+    int crownHoles = 0;
+    int printedTrees = 0;
+    for (int tcz = -40; tcz <= 40; ++tcz) {
+        for (int tcx = -40; tcx <= 40; ++tcx) {
+            WorldNoise::TreeInfo tree = world.GetTreeForCell(tcx, tcz);
+            if (!tree.exists) continue;
+            ++treeCount;
+
+            WorldNoise::ColumnContext ctx = world.GetColumnContext(
+                static_cast<float>(tree.anchorX) + 0.5f,
+                static_cast<float>(tree.anchorZ) + 0.5f);
+            int highestLeaf = -9999;
+            int highestWood = -9999;
+            int lowestLeaf = 9999;
+            for (int dy = 1; dy <= tree.height + 4; ++dy) {
+                for (int dz = -3; dz <= 3; ++dz) {
+                    for (int dx = -3; dx <= 3; ++dx) {
+                        BlockType b = world.SampleTreeBlock(
+                            tree.anchorX + dx, tree.baseY + dy, tree.anchorZ + dz, ctx);
+                        if (b == BlockType::Leaves || b == BlockType::PineLeaves ||
+                            b == BlockType::AutumnLeaves) {
+                            highestLeaf = (std::max)(highestLeaf, tree.baseY + dy);
+                            lowestLeaf = (std::min)(lowestLeaf, tree.baseY + dy);
+                        } else if (b == BlockType::Wood) {
+                            highestWood = (std::max)(highestWood, tree.baseY + dy);
+                        }
+                    }
+                }
+            }
+            if (highestWood > highestLeaf) ++trunkAboveCrown;
+            if (highestLeaf < 0 || highestLeaf <= tree.baseY + 1) ++leafWithoutTrunk;
+            // The top layer must have a leaf block at the trunk axis.
+            if (world.SampleTreeBlock(tree.anchorX, highestLeaf, tree.anchorZ, ctx) ==
+                BlockType::Wood)
+                ++crownHoles;
+
+            if (printedTrees < 6) {
+                std::printf("TREE type=%d base=%d height=%d anchor=%d,%d leaf=[%d..%d] "
+                            "wood_top=%d\n",
+                            tree.type, tree.baseY, tree.height, tree.anchorX,
+                            tree.anchorZ, lowestLeaf, highestLeaf, highestWood);
+                ++printedTrees;
+            }
+        }
+    }
+    std::printf("TREES count=%d trunk_above_crown=%d leaf_without_trunk=%d crown_holes=%d\n",
+                treeCount, trunkAboveCrown, leafWithoutTrunk, crownHoles);
+
+    // Water must never occupy dungeon interiors.
+    int dungeonWater = 0;
+    for (int gz = -8; gz <= 8; ++gz) {
+        for (int gx = -8; gx <= 8; ++gx) {
+            WorldNoise::DungeonRoom room;
+            if (!world.GetRoom(gx, gz, room) || !world.RoomSiteOk(room)) continue;
+            for (int y = room.floorY + 1; y <= room.ceilY - 1; ++y) {
+                for (int z = room.centerZ - room.halfZ + 1;
+                     z <= room.centerZ + room.halfZ - 1; ++z) {
+                    for (int x = room.centerX - room.halfX + 1;
+                         x <= room.centerX + room.halfX - 1; ++x) {
+                        if (world.GetVoxelAt(x, y, z) == BlockType::Water)
+                            ++dungeonWater;
+                    }
+                }
+            }
+        }
+    }
+    std::printf("WATER dungeon_blocks=%d\n", dungeonWater);
+
     return blockedShafts == 0 ? 0 : 1;
 }

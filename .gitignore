@@ -1,4 +1,4 @@
-# Build directories
+# Build output
 build/
 bin/
 out/
@@ -17,7 +17,7 @@ Release/
 *.opendb
 *.db
 
-# MSBuild / Compiler artifacts
+# MSBuild / compiler artifacts
 *.obj
 *.o
 *.pdb
@@ -36,8 +36,13 @@ CMakeCache.txt
 cmake_install.cmake
 Makefile
 
+# Runtime output (screenshots, tours, benchmarks) written to the working dir
+*.bmp
+manual_*.png
+tour_*.png
+benchmark.txt
+
 # OS generated files
 .DS_Store
 Thumbs.db
 desktop.ini
-

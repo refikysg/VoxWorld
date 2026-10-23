@@ -74,6 +74,7 @@ public:
     ChunkGPUData CreateChunkBuffers(const std::vector<Vertex>& vertices,
                                     const std::vector<uint32_t>& indices);
     void DrawChunk(const ChunkGPUData& data);
+    void DrawClouds();
 
     // Development helper: read the current back buffer into a 24-bit BMP.
     // Used by --shot for deterministic screenshots without desktop capture.
@@ -88,6 +89,8 @@ public:
     void  SetTimeOfDay(float hours);
     float GetTimeOfDay() const { return m_timeOfDay; }
     void  SetDayLength(float seconds) { m_dayLength = (std::max)(seconds, 30.0f); }
+    // Uncap by default: Present(0, 0) rather than a vsync-locked Present(1, 0).
+    void  SetVSync(bool enabled) { m_vsync = enabled; }
 
     DirectX::XMMATRIX GetViewProjection() const {
         return DirectX::XMLoadFloat4x4(&m_viewProj);
@@ -112,6 +115,7 @@ private:
     bool CreateInputLayout(ID3DBlob* vsBlob);
     bool CreateConstantBuffer();
     bool CreateTextureAtlas();
+    bool BuildCloudMesh();
     void SetupRasterizer();
     void DrawSky();
 
@@ -123,6 +127,7 @@ private:
     DirectX::XMFLOAT3 m_cameraForward{};
     float m_timeOfDay = 9.0f;      // start mid-morning
     float m_dayLength = 600.0f;    // 10 real minutes per in-game day
+    bool  m_vsync = false;         // presentation is uncapped unless requested
 
     ComPtr<ID3D11Device>           m_device;
     ComPtr<ID3D11DeviceContext>    m_context;
@@ -146,6 +151,9 @@ private:
     ComPtr<ID3D11DepthStencilState> m_skyDepthStencilState;
 
     std::vector<VoxelLight> m_pointLights;
+
+    CBPerFrame    m_cb{};
+    ChunkGPUData  m_cloudMesh;
 
     bool  m_underground = false;
     float m_fogStart = 100.0f;

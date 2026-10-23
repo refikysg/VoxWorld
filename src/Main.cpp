@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <sstream>
 
@@ -24,6 +25,10 @@ static WorldManager* g_worldManager = nullptr;
 static bool          g_running      = true;
 static bool          g_focused      = true;
 static bool          g_freezeCamera = false;
+static bool          g_headless     = false;
+static bool          g_captureInput = true;
+static bool          g_cursorCaptured = false;
+static bool          g_allowCapture = false;  // first click opts into mouse-look
 
 static HWND          g_hwnd         = nullptr;
 static bool          g_consoleOpen  = false;
@@ -47,7 +52,7 @@ static const TourStop kTourStops[] = {
     {L"autumn",  -1021.0f, 117.0f, -931.0f, 200.0f,  20.0f, 15.0f},
     {L"lake",     121.0f,   86.0f, -134.0f, 180.0f,  30.0f, 10.0f},
     {L"cave",      30.0f,   39.5f,  -75.0f, 270.0f,  -5.0f, 12.0f},
-    {L"dungeon",   14.5f,   32.5f, -276.5f, 225.0f,  -6.0f, 10.0f},
+    {L"dungeon",   11.5f,   33.0f, -280.0f,  90.0f,  -4.0f, 10.0f},
     {L"corridor",  26.0f,   32.5f, -280.0f,  90.0f,   0.0f, 10.0f},
     {L"sunset",     0.0f,   80.0f,   40.0f, 180.0f,  10.0f, 17.8f},
     {L"night",      0.0f,   80.0f,   40.0f, 180.0f,  10.0f, 22.0f},
@@ -95,6 +100,31 @@ static void ParseTeleportConsole() {
 
 static constexpr int WINDOW_WIDTH  = 1600;
 static constexpr int WINDOW_HEIGHT = 900;
+
+// The old build hid and clipped the cursor once at startup and never released
+// it, so Alt-Tab still left the desktop cursor trapped on the game.  Capture
+// is now directly tied to window focus and is released on every deactivation.
+static void SetCursorCapture(bool capture) {
+    if (g_headless || !g_captureInput || !g_allowCapture) capture = false;
+    if (capture == g_cursorCaptured) return;
+
+    if (capture && g_hwnd) {
+        RECT cr;
+        GetClientRect(g_hwnd, &cr);
+        POINT topLeft = {cr.left, cr.top};
+        POINT botRight = {cr.right, cr.bottom};
+        ClientToScreen(g_hwnd, &topLeft);
+        ClientToScreen(g_hwnd, &botRight);
+        RECT clip = {topLeft.x, topLeft.y, botRight.x, botRight.y};
+        ClipCursor(&clip);
+        ShowCursor(FALSE);
+        g_cursorCaptured = true;
+    } else {
+        ClipCursor(nullptr);
+        ShowCursor(TRUE);
+        g_cursorCaptured = false;
+    }
+}
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
@@ -179,16 +209,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_LBUTTONDOWN:
+        // Opt into mouse-look only when the player clicks the game.  Opening
+        // the executable never steals or clips the desktop cursor.
+        if (!g_headless && g_captureInput) {
+            g_allowCapture = true;
+            SetCursorCapture(true);
+        }
+        return 0;
+
     case WM_ACTIVATE:
         g_focused = (LOWORD(wParam) != WA_INACTIVE);
+        if (!g_focused && g_camera) {
+            // Drop held movement keys when the window loses focus; otherwise
+            // Alt-Tabbing left the camera drifting across the world.
+            for (int key = 0; key < 256; ++key) g_camera->SetKeyState(key, false);
+        }
+        SetCursorCapture(g_focused);
         return 0;
 
     case WM_SIZE:
-        if (g_renderer && wParam != SIZE_MINIMIZED) {
+        if (wParam == SIZE_MINIMIZED) {
+            // Minimizing must hand the mouse back immediately.
+            SetCursorCapture(false);
+        } else if (g_renderer) {
             int w = LOWORD(lParam);
             int h = HIWORD(lParam);
             if (w > 0 && h > 0)
                 g_renderer->Resize(w, h);
+            if (g_focused) SetCursorCapture(true);
         }
         return 0;
     }
@@ -197,6 +246,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdShow) {
+    // Background QA mode: never show the window, never capture the mouse.
+    // This is what automated visual checks should use so the desktop remains
+    // completely usable while the game renders offscreen.
+    if (lpCmdLine && (wcsstr(lpCmdLine, L"--headless") ||
+                      wcsstr(lpCmdLine, L"--smoketest") ||
+                      wcsstr(lpCmdLine, L"--benchmark"))) g_headless = true;
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--noinput"))  g_captureInput = false;
+
     // Register window class
     WNDCLASSEX wc{};
     wc.cbSize        = sizeof(wc);
@@ -219,8 +276,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         nullptr, nullptr, hInstance, nullptr);
 
     g_hwnd = hwnd;
-    ShowWindow(hwnd, nCmdShow);
-    UpdateWindow(hwnd);
+    if (!g_headless) {
+        ShowWindow(hwnd, nCmdShow);
+        UpdateWindow(hwnd);
+    }
 
     // Register raw input for mouse
     RAWINPUTDEVICE rid{};
@@ -230,16 +289,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     rid.hwndTarget  = hwnd;
     RegisterRawInputDevices(&rid, 1, sizeof(rid));
 
-    // Hide and confine cursor
-    ShowCursor(FALSE);
-    RECT clipRect;
-    GetClientRect(hwnd, &clipRect);
-    POINT topLeft = {clipRect.left, clipRect.top};
-    POINT botRight = {clipRect.right, clipRect.bottom};
-    ClientToScreen(hwnd, &topLeft);
-    ClientToScreen(hwnd, &botRight);
-    clipRect = {topLeft.x, topLeft.y, botRight.x, botRight.y};
-    ClipCursor(&clipRect);
+    // Screenshot/tour sessions do not need mouse capture either.
+    const bool automated = lpCmdLine &&
+        (wcsstr(lpCmdLine, L"--shot=") || wcsstr(lpCmdLine, L"--tour") ||
+         wcsstr(lpCmdLine, L"--smoketest") || wcsstr(lpCmdLine, L"--benchmark"));
+    if (automated) g_captureInput = false;
 
     // Initialize systems
     Camera camera;
@@ -250,9 +304,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     //   VoxWorld.exe --shot=file.bmp --shotframes=500 --freeze
     float startHour = 9.0f;
     bool startTour = false;
+    bool smokeTest = false;
+    bool vsync = false;
+    bool benchmark = false;
+    int benchmarkFrames = 300;
     std::wstring shotPath;
     int shotFrame = 500;
     if (lpCmdLine) {
+        smokeTest = wcsstr(lpCmdLine, L"--smoketest") != nullptr;
+        vsync = wcsstr(lpCmdLine, L"--vsync") != nullptr;
+        benchmark = wcsstr(lpCmdLine, L"--benchmark") != nullptr;
+        if (const wchar_t* benchArg = wcsstr(lpCmdLine, L"--benchframes=")) {
+            int frames = 0;
+            if (swscanf_s(benchArg + 14, L"%d", &frames) == 1 && frames > 0)
+                benchmarkFrames = frames;
+        }
         if (const wchar_t* posArg = wcsstr(lpCmdLine, L"--pos=")) {
             float x, y, z;
             if (swscanf_s(posArg + 6, L"%f,%f,%f", &x, &y, &z) == 3)
@@ -294,6 +360,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         MessageBox(hwnd, L"Failed to initialize DirectX 11.", L"Error", MB_OK);
         return 1;
     }
+    renderer.SetVSync(vsync);
+
+    // Shader/device smoke test: initialize D3D and compile every shader, then
+    // exit without showing a window or taking the mouse.
+    if (smokeTest) {
+        renderer.Shutdown();
+        return 0;
+    }
 
     WorldManager worldManager(renderer, 14);
     g_worldManager = &worldManager;
@@ -306,7 +380,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
     // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
     // This makes newly loading chunks completely invisible as they pop into existence
-    renderer.SetFog(130.0f, 205.0f, DirectX::XMFLOAT4(0.55f, 0.74f, 0.94f, 1.0f));
+    renderer.SetFog(180.0f, 228.0f, DirectX::XMFLOAT4(0.50f, 0.72f, 1.00f, 1.0f));
 
     // Timing
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -315,6 +389,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     int   totalFrames = 0;
     bool  shotAttempted = false;
     bool  shotSaved = false;
+    bool  benchReady = false;
+    int   benchRendered = 0;
+    float benchElapsed = 0.0f;
 
     // Main loop
     MSG msg{};
@@ -335,8 +412,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         lastTime = now;
         dt = (std::min)(dt, 0.1f); // clamp to avoid spiral of death
 
-        // Re-center cursor
-        if (g_focused) {
+        // Re-center cursor only while the game actually owns mouse capture.
+        if (g_focused && g_cursorCaptured) {
             RECT cr;
             GetClientRect(hwnd, &cr);
             POINT center = {(cr.right - cr.left) / 2, (cr.bottom - cr.top) / 2};
@@ -388,6 +465,30 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
         renderer.EndFrame();
 
+        if (benchmark) {
+            if (!benchReady && worldManager.GetPendingCount() == 0 &&
+                worldManager.GetLoadedChunkCount() > 400) {
+                benchReady = true;
+                benchRendered = 0;
+                benchElapsed = 0.0f;
+            }
+            if (benchReady) {
+                benchElapsed += dt;
+                ++benchRendered;
+                if (benchRendered >= benchmarkFrames) {
+                    float fps = static_cast<float>(benchRendered) /
+                                (std::max)(benchElapsed, 0.0001f);
+                    std::ofstream out("benchmark.txt", std::ios::trunc);
+                    out << "fps=" << fps
+                        << " frames=" << benchRendered
+                        << " chunks=" << worldManager.GetLoadedChunkCount()
+                        << " pending=" << worldManager.GetPendingCount()
+                        << " vsync=" << (vsync ? 1 : 0) << "\n";
+                    g_running = false;
+                }
+            }
+        }
+
         if (shotAttempted || !g_running) {
             break;
         }
@@ -417,8 +518,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_renderer     = nullptr;
 
     renderer.Shutdown();
-    ClipCursor(nullptr);
-    ShowCursor(TRUE);
+    SetCursorCapture(false);
 
     if (!shotPath.empty() && !shotSaved)
         return 2;
