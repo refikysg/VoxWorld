@@ -8,6 +8,7 @@
 #include <Windows.h>
 #include <hidusage.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -23,7 +24,6 @@ static Renderer*     g_renderer     = nullptr;
 static WorldManager* g_worldManager = nullptr;
 static bool          g_running      = true;
 static bool          g_focused      = true;
-<<<<<<< HEAD
 static bool          g_freezeCamera = false;
 static bool          g_headless     = false;
 static bool          g_captureInput = true;
@@ -97,8 +97,6 @@ static void ParseTeleportConsole() {
     g_consoleInput.clear();
     UpdateConsoleTitle();
 }
-=======
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
 
 static constexpr int WINDOW_WIDTH  = 1600;
 static constexpr int WINDOW_HEIGHT = 900;
@@ -302,7 +300,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_camera = &camera;
 
     // Optional development spawn override:
-<<<<<<< HEAD
     //   VoxWorld.exe --pos=x,y,z --look=yawDegrees,pitchDegrees --time=hours
     //   VoxWorld.exe --shot=file.bmp --shotframes=500 --freeze
     float startHour = 9.0f;
@@ -313,9 +310,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     int benchmarkFrames = 300;
     std::wstring shotPath;
     int shotFrame = 500;
-=======
-    //   VoxWorld.exe --pos=x,y,z --look=yawDegrees,pitchDegrees
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
     if (lpCmdLine) {
         smokeTest = wcsstr(lpCmdLine, L"--smoketest") != nullptr;
         vsync = wcsstr(lpCmdLine, L"--vsync") != nullptr;
@@ -336,7 +330,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
                 camera.SetOrientation(DirectX::XMConvertToRadians(yawDeg),
                                       DirectX::XMConvertToRadians(pitchDeg));
         }
-<<<<<<< HEAD
         if (const wchar_t* timeArg = wcsstr(lpCmdLine, L"--time=")) {
             float hour;
             if (swscanf_s(timeArg + 7, L"%f", &hour) == 1)
@@ -359,8 +352,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         if (wcsstr(lpCmdLine, L"--tour")) startTour = true;
         if (wcsstr(lpCmdLine, L"--freeze") || !shotPath.empty() || startTour)
             g_freezeCamera = true;
-=======
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
     }
 
     Renderer renderer;
@@ -380,15 +371,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
     WorldManager worldManager(renderer, 14);
     g_worldManager = &worldManager;
-<<<<<<< HEAD
     renderer.SetTimeOfDay(startHour);
     if (startTour) {
         g_tourAuto = true;
         ApplyTourStop(0);
         g_tourTimer = 0.0f;
     }
-=======
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
 
     // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
     // This makes newly loading chunks completely invisible as they pop into existence
@@ -398,15 +386,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     auto lastTime = std::chrono::high_resolution_clock::now();
     float fpsTimer = 0.0f;
     int   frameCount = 0;
-<<<<<<< HEAD
     int   totalFrames = 0;
     bool  shotAttempted = false;
     bool  shotSaved = false;
     bool  benchReady = false;
     int   benchRendered = 0;
     float benchElapsed = 0.0f;
-=======
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
 
     // Main loop
     MSG msg{};
@@ -437,13 +422,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         }
 
         // Update
-        camera.Update(dt);
+        if (!g_freezeCamera) camera.Update(dt);
         worldManager.Update(camera);
 
         // Render
         renderer.BeginFrame(camera, dt);
         worldManager.Render(renderer);
-<<<<<<< HEAD
         renderer.DrawOverlay();
 
         ++totalFrames;
@@ -509,28 +493,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             break;
         }
 
-=======
-        renderer.EndFrame();
-
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
         // FPS counter
         frameCount++;
         fpsTimer += dt;
         if (fpsTimer >= 1.0f) {
+            DirectX::XMFLOAT3 p = camera.GetPosition();
             std::wstringstream ss;
             ss << L"VoxWorld | FPS: " << frameCount
                << L" | Chunks: " << worldManager.GetLoadedChunkCount()
-<<<<<<< HEAD
                << L" | Pending: " << worldManager.GetPendingCount()
                << L" | XYZ: " << static_cast<int>(std::floor(p.x)) << L","
                << static_cast<int>(std::floor(p.y)) << L","
                << static_cast<int>(std::floor(p.z))
                << L" | U:" << (renderer.IsUnderground() ? 1 : 0);
             if (!g_consoleOpen) SetWindowText(hwnd, ss.str().c_str());
-=======
-               << L" | Pending: " << worldManager.GetPendingCount();
-            SetWindowText(hwnd, ss.str().c_str());
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
             frameCount = 0;
             fpsTimer -= 1.0f;
         }
@@ -544,5 +520,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     renderer.Shutdown();
     SetCursorCapture(false);
 
+    if (!shotPath.empty() && !shotSaved)
+        return 2;
     return 0;
 }

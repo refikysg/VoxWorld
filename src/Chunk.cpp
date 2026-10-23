@@ -139,6 +139,12 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
             int maxWaterY = static_cast<int>(std::clamp(ctx.terrain.waterHeight, 0.0f, 255.0f));
             m_waterHeight[z * CHUNK_SIZE_X + x] = ctx.terrain.waterHeight;
             int topY = (std::max)(maxY, maxWaterY);
+            topY = (std::max)(topY, maxY + 1);   // room for flowers in the air cell
+            // Trees live above the terrain column; extend the fill so their
+            // trunks and crowns are part of the chunk's block data.
+            if (ctx.tree.exists)
+                topY = (std::max)(topY, ctx.tree.baseY + ctx.tree.height + 4);
+            topY = (std::min)(topY, CHUNK_SIZE_Y - 1);
 
             int highestSolid = 0;
 
@@ -152,7 +158,6 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                 SetBlock(x, y, z, block);
 
                 if (block != BlockType::Air) {
-<<<<<<< HEAD
                     // Tree crowns must not occlude the sky light of the
                     // ground and trunks below them; otherwise forests turn
                     // into pitch-black columns.  The height map tracks the
@@ -162,9 +167,6 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                         !IsDecoration(block)) {
                         highestSolid = (std::max)(highestSolid, y);
                     }
-=======
-                    highestSolid = (std::max)(highestSolid, y);
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
                 }
                 if (IsEmissiveBlock(block)) {
                     AddBlockLight(wx, y, wz, block);
@@ -184,7 +186,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     float worldXBase = static_cast<float>(m_chunkX * CHUNK_SIZE_X);
     float worldZBase = static_cast<float>(m_chunkZ * CHUNK_SIZE_Z);
 
-<<<<<<< HEAD
     // Continuous water surface height.  Sampling per column and reusing that
     // height for all four vertices left sub-block cracks between neighbouring
     // quads, which showed up as white sand speckles across every river.
@@ -309,8 +310,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
         plane( width * 0.5f, -width * 0.5f, -width * 0.5f, width * 0.5f);
     };
 
-=======
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
     for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
         for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
             for (int x = 0; x < CHUNK_SIZE_X; ++x) {
@@ -329,7 +328,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 // cubes, and gives dungeon walls much more depth.
                 if (block == BlockType::GlowCrystal || block == BlockType::Brazier) {
                     float size = (block == BlockType::GlowCrystal) ? 0.42f : 0.34f;
-<<<<<<< HEAD
                     addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.5f,
                                 worldZBase + z + 0.5f, size, size, size,
                                 baseColor, 2.0f, 0.5f, 0.0f);
@@ -382,36 +380,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     addCross(worldXBase + x + 0.5f, static_cast<float>(y),
                              worldZBase + z + 0.5f, 0.34f, 0.32f, 19.0f,
                              tint, 0.96f);
-=======
-                    float off  = (1.0f - size) * 0.5f;
-                    for (int face = 0; face < 6; ++face) {
-                        uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
-                        for (int v = 0; v < 4; ++v) {
-                            Vertex vert;
-                            vert.position = {
-                                worldXBase + static_cast<float>(x) + off + FACE_VERTS[face][v][0] * size,
-                                static_cast<float>(y) + off + FACE_VERTS[face][v][1] * size,
-                                worldZBase + static_cast<float>(z) + off + FACE_VERTS[face][v][2] * size
-                            };
-                            vert.normal = {
-                                FACE_NORMALS[face][0],
-                                FACE_NORMALS[face][1],
-                                FACE_NORMALS[face][2]
-                            };
-                            vert.color    = baseColor;
-                            vert.ao       = 1.0f;
-                            vert.skylight = 0.5f;
-                            vert.material = 2.0f;
-                            mesh.vertices.push_back(vert);
-                        }
-                        mesh.indices.push_back(baseIdx + 0);
-                        mesh.indices.push_back(baseIdx + 1);
-                        mesh.indices.push_back(baseIdx + 2);
-                        mesh.indices.push_back(baseIdx + 0);
-                        mesh.indices.push_back(baseIdx + 2);
-                        mesh.indices.push_back(baseIdx + 3);
-                    }
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
                     continue;
                 }
 
@@ -471,12 +439,14 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         if (faceNy < 0) {
                             color = GetBlockColor(BlockType::Dirt, wx, y, wz);
                         } else if (faceNy == 0) {
+                            // Cube World terraces have a grassy lip: keep the
+                            // vertical face close to the top colour but a
+                            // touch brighter to compensate for losing the sun.
                             XMFLOAT3 grass = baseColor;
-                            XMFLOAT3 dirt = GetBlockColor(BlockType::Dirt, wx, y, wz);
                             color = {
-                                grass.x * 0.12f + dirt.x * 0.88f,
-                                grass.y * 0.20f + dirt.y * 0.80f,
-                                grass.z * 0.10f + dirt.z * 0.90f
+                                (std::min)(grass.x * 1.28f, 1.0f),
+                                (std::min)(grass.y * 1.22f, 1.0f),
+                                (std::min)(grass.z * 1.24f, 1.0f)
                             };
                         }
                     } else if (block == BlockType::Snow && faceNy <= 0) {
@@ -510,12 +480,21 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                                 aoLevel = 3 - (static_cast<int>(s1) + static_cast<int>(s2) + static_cast<int>(cr));
                             }
 
-                            // Deeper, smoother contact shadows.  Crisper AO is
-                            // important now that openings and overhangs are a
-                            // major part of the dungeon look.
-                            static constexpr float AO_TABLE[4] = { 0.38f, 0.58f, 0.80f, 1.0f };
+                            // Softer contact shadows.  The old 0.38 floor
+                            // turned every 1-block terrace edge into a black
+                            // fin; voxel worlds need readable shaded sides.
+                            static constexpr float AO_TABLE[4] = { 0.70f, 0.83f, 0.94f, 1.0f };
                             aoVal[v] = AO_TABLE[aoLevel];
                         }
+                    }
+
+                    // Grass terraces are the dominant ground feature.  Strong
+                    // corner AO on a one-block riser turns it into a dark
+                    // triangular shard; keep grassy vertical faces evenly lit
+                    // so the plateau edges read as soft steps.
+                    if (faceNy == 0 && (block == BlockType::Grass || block == BlockType::Snow)) {
+                        for (int v = 0; v < 4; ++v)
+                            aoVal[v] = 1.0f;
                     }
 
                     // Minecraft Skylight calculation:
@@ -627,14 +606,14 @@ bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
     // Stair headers are solid for walkability but never drawn: a stair face
     // only exists where it is adjacent to open air (the shaft well).
     if (IsStairHeader(current)) return false;
+    // Fixtures and plants are drawn as small inset props; the solid block
+    // behind them still needs its face, and they must not occlude AO.
+    if (IsDecoration(neighbor) || IsPlant(current) || IsPlant(neighbor))
+        return true;
     if (current == BlockType::Water) {
         // Water face is only visible against Air
         return neighbor == BlockType::Air;
     }
-    // Fixtures are drawn as small inset cubes; the solid block behind them
-    // still needs its face so there is no hole in the wall.
-    if (neighbor == BlockType::Brazier || neighbor == BlockType::GlowCrystal)
-        return true;
     // Solid block (Grass, Dirt, Stone, Sand) is visible against Air or Water
     return neighbor == BlockType::Air || neighbor == BlockType::Water;
 }
@@ -685,7 +664,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
 
     switch (type) {
         case BlockType::Grass: {
-<<<<<<< HEAD
             // Large, soft climate patches: deep forest green -> vivid meadow
             // -> dry golden savanna.  Cube World's biomes are readable from a
             // distance because their grass palettes are so distinct.
@@ -707,10 +685,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
                      lush.z + (dry.z - lush.z) * u};
             }
             return {c.x + n * 0.035f, c.y + n * 0.045f, c.z + n * 0.025f};
-=======
-            float g = 0.52f + n * 0.06f;
-            return {0.29f + n * 0.05f, g, 0.18f + n * 0.04f};
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
         }
         case BlockType::Dirt: {
             float strata = std::sin(static_cast<float>(wy) * 0.5f) * 0.03f;
@@ -755,11 +729,13 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             return {0.38f + cobble * 0.08f, 0.38f + cobble * 0.08f, 0.40f + cobble * 0.08f};
         }
         case BlockType::DungeonBrick: {
-            // Dark, slightly blue dungeon masonry with per-brick tone shifts.
-            float brick = static_cast<float>(ColorHash(wx / 2, wy, wz / 2) & 3u) * 0.018f;
-            return {0.22f + brick + n * 0.05f,
-                    0.24f + brick + n * 0.05f,
-                    0.30f + brick + n * 0.05f};
+            // Neutral warm-grey masonry: it reads as stone under both the
+            // orange sconce light and the cool cave ambient, instead of
+            // turning mauve.
+            float brick = static_cast<float>(ColorHash(wx / 2, wy, wz / 2) & 3u) * 0.016f;
+            return {0.30f + brick + n * 0.04f,
+                    0.29f + brick + n * 0.04f,
+                    0.28f + brick + n * 0.04f};
         }
         case BlockType::MossyBrick: {
             return {0.145f + n * 0.03f, 0.215f + n * 0.04f, 0.15f + n * 0.03f};
@@ -767,7 +743,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
         case BlockType::GlowCrystal: {
             return {0.45f, 0.90f, 1.00f};
         }
-<<<<<<< HEAD
         case BlockType::GlowMushroom: {
             // A small palette of bioluminescent caps (teal, azure, violet,
             // acid green) keeps a mushroom grove from looking cloned.
@@ -818,8 +793,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             XMFLOAT3 g = GetBlockColor(BlockType::Grass, wx, wy, wz);
             return {g.x * 0.86f, g.y * 0.92f, g.z * 0.82f};
         }
-=======
->>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
         case BlockType::Brazier: {
             return {1.00f, 0.36f, 0.06f};
         }
@@ -839,6 +812,8 @@ float Chunk::GetBlockMaterial(BlockType type) {
         case BlockType::Lava:
         case BlockType::GlowCrystal:
         case BlockType::Brazier:     return 2.0f; // emissive
+        // GlowMushroom is emitted as explicit inset geometry with mixed
+        // materials, and MossCarpet/Flower are ordinary lit props.
         default:                     return 0.0f;
     }
 }
@@ -863,10 +838,18 @@ void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
         light.color = {0.32f, 0.74f, 1.00f};
         light.radius = 10.0f;
         light.intensity = 1.40f;
+    } else if (type == BlockType::GlowMushroom) {
+        static const XMFLOAT3 caps[4] = {
+            {0.30f, 1.00f, 0.66f}, {0.26f, 0.72f, 1.00f},
+            {0.68f, 0.46f, 1.00f}, {0.64f, 1.00f, 0.34f}
+        };
+        light.color = caps[ColorHash(wx, wz, 17) & 3u];
+        light.radius = 8.0f;
+        light.intensity = 1.05f;
     } else if (type == BlockType::Brazier) {
-        light.color = {1.00f, 0.42f, 0.12f};
-        light.radius = 11.0f;
-        light.intensity = 2.10f;
+        light.color = {1.00f, 0.50f, 0.18f};
+        light.radius = 10.0f;
+        light.intensity = 1.55f;
     } else {
         light.color = {1.00f, 0.36f, 0.10f};
         light.radius = 10.0f;
@@ -878,6 +861,6 @@ void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
 bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {
     BlockType b = GetNeighborBlock(x, y, z, worldNoise);
     if (b == BlockType::Air || b == BlockType::Water) return false;
-    if (b == BlockType::Brazier || b == BlockType::GlowCrystal) return false;
+    if (IsDecoration(b)) return false;
     return true;
 }
