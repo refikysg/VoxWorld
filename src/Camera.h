@@ -13,6 +13,13 @@ public:
     void AddMouseDelta(int dx, int dy);
     void Update(float dt);
 
+    void SetPosition(const DirectX::XMFLOAT3& position) { m_position = position; }
+    void SetOrientation(float yawRadians, float pitchRadians) {
+        m_yaw = yawRadians;
+        m_pitch = std::clamp(pitchRadians, -DirectX::XM_PIDIV2 + 0.01f,
+                            DirectX::XM_PIDIV2 - 0.01f);
+    }
+
     DirectX::XMMATRIX GetViewMatrix() const;
     DirectX::XMMATRIX GetProjectionMatrix(float aspectRatio) const;
     DirectX::XMFLOAT3 GetPosition() const { return m_position; }

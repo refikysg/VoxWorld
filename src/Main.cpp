@@ -8,6 +8,7 @@
 #include <Windows.h>
 #include <hidusage.h>
 #include <chrono>
+#include <cstdio>
 #include <string>
 #include <sstream>
 
@@ -80,7 +81,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdShow) {
     // Register window class
     WNDCLASSEX wc{};
     wc.cbSize        = sizeof(wc);
@@ -128,6 +129,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     Camera camera;
     g_camera = &camera;
 
+    // Optional development spawn override:
+    //   VoxWorld.exe --pos=x,y,z --look=yawDegrees,pitchDegrees
+    if (lpCmdLine) {
+        if (const wchar_t* posArg = wcsstr(lpCmdLine, L"--pos=")) {
+            float x, y, z;
+            if (swscanf_s(posArg + 6, L"%f,%f,%f", &x, &y, &z) == 3)
+                camera.SetPosition({x, y, z});
+        }
+        if (const wchar_t* lookArg = wcsstr(lpCmdLine, L"--look=")) {
+            float yawDeg, pitchDeg;
+            if (swscanf_s(lookArg + 7, L"%f,%f", &yawDeg, &pitchDeg) == 2)
+                camera.SetOrientation(DirectX::XMConvertToRadians(yawDeg),
+                                      DirectX::XMConvertToRadians(pitchDeg));
+        }
+    }
+
     Renderer renderer;
     g_renderer = &renderer;
     if (!renderer.Initialize(hwnd, WINDOW_WIDTH, WINDOW_HEIGHT)) {
@@ -140,7 +157,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 
     // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
     // This makes newly loading chunks completely invisible as they pop into existence
-    renderer.SetFog(100.0f, 200.0f, DirectX::XMFLOAT4(0.55f, 0.78f, 0.95f, 1.0f));
+    renderer.SetFog(100.0f, 200.0f, DirectX::XMFLOAT4(0.66f, 0.80f, 0.93f, 1.0f));
 
     // Timing
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -180,7 +197,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         worldManager.Update(camera);
 
         // Render
-        renderer.BeginFrame(camera);
+        renderer.BeginFrame(camera, dt);
         worldManager.Render(renderer);
         renderer.EndFrame();
 

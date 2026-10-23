@@ -84,6 +84,8 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
     int worldXBase = m_chunkX * CHUNK_SIZE_X;
     int worldZBase = m_chunkZ * CHUNK_SIZE_Z;
 
+    m_lights.clear();
+
     for (int x = 0; x < CHUNK_SIZE_X; ++x) {
         int wx = worldXBase + x;
         float fwx = static_cast<float>(wx);
@@ -92,9 +94,13 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
             int wz = worldZBase + z;
             float fwz = static_cast<float>(wz);
 
-            WorldNoise::TerrainSample sample = worldNoise.GetTerrainSample(fwx, fwz);
-            int maxY = static_cast<int>(std::clamp(sample.height, 1.0f, 255.0f));
-            int maxWaterY = static_cast<int>(std::clamp(sample.waterHeight, 0.0f, 255.0f));
+            // Sample the column once (terrain, caves and dungeon layout) and
+            // reuse it for every vertical block.  This keeps generation fast
+            // even though the world model is now much richer.
+            WorldNoise::ColumnContext ctx = worldNoise.GetColumnContext(fwx, fwz);
+
+            int maxY = static_cast<int>(std::clamp(ctx.terrain.height, 1.0f, 255.0f));
+            int maxWaterY = static_cast<int>(std::clamp(ctx.terrain.waterHeight, 0.0f, 255.0f));
             int topY = (std::max)(maxY, maxWaterY);
 
             int highestSolid = 0;
@@ -102,39 +108,17 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
             for (int y = 0; y <= topY; ++y) {
                 if (y == 0) {
                     SetBlock(x, 0, z, BlockType::Stone);
-                    highestSolid = (std::max)(highestSolid, 0);
                     continue;
                 }
 
-                if (y <= maxY) {
-                    float fwy = static_cast<float>(y);
-                    if (worldNoise.IsCave(fwx, fwy, fwz, sample.height, sample.riverFactor)) {
-                        SetBlock(x, y, z, BlockType::Air);
-                        continue;
-                    }
+                BlockType block = worldNoise.GetBlockType(wx, y, wz, ctx);
+                SetBlock(x, y, z, block);
 
-                    if (y == maxY) {
-                        if (y >= 74) {
-                            SetBlock(x, y, z, BlockType::Snow);
-                        } else if (y <= WorldNoise::SEA_LEVEL + 1 || sample.riverFactor > 0.15f) {
-                            SetBlock(x, y, z, BlockType::Sand);
-                        } else {
-                            SetBlock(x, y, z, BlockType::Grass);
-                        }
-                    } else if (y >= maxY - 3) {
-                        if (y >= 74) {
-                            SetBlock(x, y, z, BlockType::Stone);
-                        } else if (y <= WorldNoise::SEA_LEVEL || sample.riverFactor > 0.15f) {
-                            SetBlock(x, y, z, BlockType::Sand);
-                        } else {
-                            SetBlock(x, y, z, BlockType::Dirt);
-                        }
-                    } else {
-                        SetBlock(x, y, z, BlockType::Stone);
-                    }
+                if (block != BlockType::Air) {
                     highestSolid = (std::max)(highestSolid, y);
-                } else if (y <= maxWaterY) {
-                    SetBlock(x, y, z, BlockType::Water);
+                }
+                if (IsEmissiveBlock(block)) {
+                    AddBlockLight(wx, y, wz, block);
                 }
             }
 
@@ -155,10 +139,78 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
         for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
             for (int x = 0; x < CHUNK_SIZE_X; ++x) {
                 BlockType block = GetBlock(x, y, z);
-                if (block == BlockType::Air)
+                if (block == BlockType::Air || IsStairHeader(block))
                     continue;
 
-                XMFLOAT3 color = GetBlockColor(block, y);
+                int wx = m_chunkX * CHUNK_SIZE_X + x;
+                int wz = m_chunkZ * CHUNK_SIZE_Z + z;
+                XMFLOAT3 baseColor = GetBlockColor(block, wx, y, wz);
+                float material  = GetBlockMaterial(block);
+
+                // Glowing crystals and braziers are rendered as small inset
+                // cubes rather than full 1x1 blocks.  That single change makes
+                // them read as lanterns / gems instead of giant glowing
+                // cubes, and gives dungeon walls much more depth.
+                if (block == BlockType::GlowCrystal || block == BlockType::Brazier) {
+                    float size = (block == BlockType::GlowCrystal) ? 0.42f : 0.34f;
+                    float off  = (1.0f - size) * 0.5f;
+                    for (int face = 0; face < 6; ++face) {
+                        uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
+                        for (int v = 0; v < 4; ++v) {
+                            Vertex vert;
+                            vert.position = {
+                                worldXBase + static_cast<float>(x) + off + FACE_VERTS[face][v][0] * size,
+                                static_cast<float>(y) + off + FACE_VERTS[face][v][1] * size,
+                                worldZBase + static_cast<float>(z) + off + FACE_VERTS[face][v][2] * size
+                            };
+                            vert.normal = {
+                                FACE_NORMALS[face][0],
+                                FACE_NORMALS[face][1],
+                                FACE_NORMALS[face][2]
+                            };
+                            vert.color    = baseColor;
+                            vert.ao       = 1.0f;
+                            vert.skylight = 0.5f;
+                            vert.material = 2.0f;
+                            mesh.vertices.push_back(vert);
+                        }
+                        mesh.indices.push_back(baseIdx + 0);
+                        mesh.indices.push_back(baseIdx + 1);
+                        mesh.indices.push_back(baseIdx + 2);
+                        mesh.indices.push_back(baseIdx + 0);
+                        mesh.indices.push_back(baseIdx + 2);
+                        mesh.indices.push_back(baseIdx + 3);
+                    }
+                    continue;
+                }
+
+                // Stair treads are 1-block-thick steps.  Their sides are
+                // always buried in the shaft wall or hidden by the header
+                // below, so only the top surface needs geometry.
+                if (block == BlockType::StairTread) {
+                    uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
+                    for (int v = 0; v < 4; ++v) {
+                        Vertex vert;
+                        vert.position = {
+                            worldXBase + x + FACE_VERTS[2][v][0],
+                            static_cast<float>(y) + 1.0f,
+                            worldZBase + z + FACE_VERTS[2][v][2]
+                        };
+                        vert.normal    = {0.0f, 1.0f, 0.0f};
+                        vert.color     = baseColor;
+                        vert.ao        = 1.0f;
+                        vert.skylight  = 0.5f;
+                        vert.material  = 0.0f;
+                        mesh.vertices.push_back(vert);
+                    }
+                    mesh.indices.push_back(baseIdx + 0);
+                    mesh.indices.push_back(baseIdx + 1);
+                    mesh.indices.push_back(baseIdx + 2);
+                    mesh.indices.push_back(baseIdx + 0);
+                    mesh.indices.push_back(baseIdx + 2);
+                    mesh.indices.push_back(baseIdx + 3);
+                    continue;
+                }
 
                 // Check each of 6 faces
                 for (int face = 0; face < 6; ++face) {
@@ -169,6 +221,28 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     BlockType neighbor = GetNeighborBlock(nx, ny, nz, worldNoise);
                     if (!ShouldEmitFace(block, neighbor))
                         continue;
+
+                    // Minecraft-style per-face materials: grass blocks show a
+                    // muted grassy-dirt side instead of bright green cliffs,
+                    // and snow-capped rock reveals stone on vertical faces.
+                    XMFLOAT3 color = baseColor;
+                    float faceNy = FACE_NORMALS[face][1];
+                    if (block == BlockType::Grass) {
+                        if (faceNy < 0) {
+                            color = GetBlockColor(BlockType::Dirt, wx, y, wz);
+                        } else if (faceNy == 0) {
+                            XMFLOAT3 grass = baseColor;
+                            XMFLOAT3 dirt = GetBlockColor(BlockType::Dirt, wx, y, wz);
+                            color = {
+                                grass.x * 0.12f + dirt.x * 0.88f,
+                                grass.y * 0.20f + dirt.y * 0.80f,
+                                grass.z * 0.10f + dirt.z * 0.90f
+                            };
+                        }
+                    } else if (block == BlockType::Snow && faceNy <= 0) {
+                        XMFLOAT3 stone = GetBlockColor(BlockType::Stone, wx, y, wz);
+                        color = { stone.x * 1.15f, stone.y * 1.15f, stone.z * 1.18f };
+                    }
 
                     uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
 
@@ -196,8 +270,10 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                                 aoLevel = 3 - (static_cast<int>(s1) + static_cast<int>(s2) + static_cast<int>(cr));
                             }
 
-                            // Map 0..3 to subtle, clean voxel AO shading (0.50, 0.70, 0.85, 1.0)
-                            static constexpr float AO_TABLE[4] = { 0.50f, 0.70f, 0.85f, 1.0f };
+                            // Deeper, smoother contact shadows.  Crisper AO is
+                            // important now that openings and overhangs are a
+                            // major part of the dungeon look.
+                            static constexpr float AO_TABLE[4] = { 0.38f, 0.58f, 0.80f, 1.0f };
                             aoVal[v] = AO_TABLE[aoLevel];
                         }
                     }
@@ -210,10 +286,13 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         int checkZ = std::clamp(nz, 0, CHUNK_SIZE_Z - 1);
                         int highestSolidInCol = m_heightMap[checkZ * CHUNK_SIZE_X + checkX];
                         if (ny < highestSolidInCol) {
-                            // Under solid blocks: skylight attenuates with depth just like Minecraft light levels
+                            // Under solid blocks: skylight attenuates with depth
+                            // like Minecraft light levels.  The stronger falloff
+                            // makes deep caves genuinely dark, so the new glowing
+                            // crystals and lava pools read as light sources.
                             int depthUnderCeiling = highestSolidInCol - ny;
-                            float clamped = 1.0f - (depthUnderCeiling * 0.12f);
-                            faceSkyLight = clamped > 0.08f ? clamped : 0.08f;
+                            float clamped = 1.0f - (depthUnderCeiling * 0.18f);
+                            faceSkyLight = clamped > 0.03f ? clamped : 0.03f;
                         }
                     }
 
@@ -233,6 +312,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         vert.color    = color;
                         vert.ao       = aoVal[v];
                         vert.skylight = faceSkyLight;
+                        vert.material = material;
                         mesh.vertices.push_back(vert);
                     }
 
@@ -293,42 +373,157 @@ BlockType Chunk::GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNo
 
 bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
     if (current == BlockType::Air) return false;
+    // Stair headers are solid for walkability but never drawn: a stair face
+    // only exists where it is adjacent to open air (the shaft well).
+    if (IsStairHeader(current)) return false;
     if (current == BlockType::Water) {
         // Water face is only visible against Air
         return neighbor == BlockType::Air;
     }
+    // Fixtures are drawn as small inset cubes; the solid block behind them
+    // still needs its face so there is no hole in the wall.
+    if (neighbor == BlockType::Brazier || neighbor == BlockType::GlowCrystal)
+        return true;
     // Solid block (Grass, Dirt, Stone, Sand) is visible against Air or Water
     return neighbor == BlockType::Air || neighbor == BlockType::Water;
 }
 
-XMFLOAT3 Chunk::GetBlockColor(BlockType type, int worldY) {
+namespace {
+    uint32_t ColorHash(int x, int y, int z) {
+        uint32_t h = static_cast<uint32_t>(x) * 0x9E3779B1u;
+        h ^= static_cast<uint32_t>(y) * 0x85EBCA77u;
+        h ^= static_cast<uint32_t>(z) * 0xC2B2AE3Du;
+        h ^= h >> 15; h *= 0x2C1B3C6Du;
+        h ^= h >> 12; h *= 0x297A2D39u;
+        h ^= h >> 15;
+        return h;
+    }
+
+    float ColorNoise(int x, int y, int z) {
+        return static_cast<float>(ColorHash(x, y, z) & 0x00FFFFFFu) / 16777215.0f;
+    }
+}
+
+XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
+    // Per-block variation keeps large flat voxel surfaces from looking like
+    // plastic.  It is deterministic, so chunks always agree at the seams.
+    float n = ColorNoise(wx, wy, wz) - 0.5f;
+
     switch (type) {
-        case BlockType::Grass: return {0.28f, 0.72f, 0.22f}; // Vibrant Cube World green
-        case BlockType::Dirt:  {
-            // Subtle warm earthen variation
-            float strata = std::sin(static_cast<float>(worldY) * 0.5f) * 0.03f;
-            return {0.52f + strata, 0.36f + strata * 0.7f, 0.22f};
+        case BlockType::Grass: {
+            float g = 0.52f + n * 0.06f;
+            return {0.29f + n * 0.05f, g, 0.18f + n * 0.04f};
+        }
+        case BlockType::Dirt: {
+            float strata = std::sin(static_cast<float>(wy) * 0.5f) * 0.03f;
+            return {0.50f + strata + n * 0.03f, 0.35f + strata * 0.7f + n * 0.02f, 0.22f};
         }
         case BlockType::Stone: {
-            // Veloren-style sedimentary rock stratification:
-            // Alternates between cool gray and warm mineral bands across elevations
-            float strata = std::sin(static_cast<float>(worldY) * 0.40f) * 0.5f + 0.5f;
-            XMFLOAT3 coolStone = {0.46f, 0.48f, 0.52f};
+            // Sedimentary banding across elevations.
+            float strata = std::sin(static_cast<float>(wy) * 0.40f) * 0.5f + 0.5f;
+            XMFLOAT3 coolStone = {0.45f, 0.47f, 0.52f};
             XMFLOAT3 warmStone = {0.56f, 0.54f, 0.50f};
             return {
-                coolStone.x * (1.0f - strata) + warmStone.x * strata,
-                coolStone.y * (1.0f - strata) + warmStone.y * strata,
-                coolStone.z * (1.0f - strata) + warmStone.z * strata
+                coolStone.x * (1.0f - strata) + warmStone.x * strata + n * 0.035f,
+                coolStone.y * (1.0f - strata) + warmStone.y * strata + n * 0.030f,
+                coolStone.z * (1.0f - strata) + warmStone.z * strata + n * 0.030f
             };
         }
-        case BlockType::Sand:  return {0.88f, 0.83f, 0.58f}; // Soft golden river sand
-        case BlockType::Water: return {0.18f, 0.52f, 0.88f}; // Crystal clear blue water
-        case BlockType::Snow:  return {0.92f, 0.95f, 0.98f}; // Crisp mountain snow
-        default:               return {1.00f, 0.00f, 1.00f};
+        case BlockType::DeepStone: {
+            float strata = std::sin(static_cast<float>(wy) * 0.9f + static_cast<float>(wx) * 0.03f) * 0.5f + 0.5f;
+            return {
+                0.25f + strata * 0.06f + n * 0.025f,
+                0.27f + strata * 0.06f + n * 0.025f,
+                0.34f + strata * 0.07f + n * 0.025f
+            };
+        }
+        case BlockType::Sand: {
+            return {0.76f + n * 0.04f, 0.70f + n * 0.035f, 0.48f + n * 0.03f};
+        }
+        case BlockType::Gravel: {
+            float pebble = std::sin(static_cast<float>(wx) * 1.7f + static_cast<float>(wz) * 2.3f +
+                                    static_cast<float>(wy) * 0.8f) * 0.5f + 0.5f;
+            return {0.50f + pebble * 0.10f + n * 0.03f, 0.49f + pebble * 0.09f + n * 0.03f,
+                    0.47f + pebble * 0.08f + n * 0.03f};
+        }
+        case BlockType::Water: return {0.08f, 0.30f, 0.62f}; // Deep, saturated river blue
+        case BlockType::Lava:  return {1.00f, 0.36f, 0.06f}; // Molten orange
+        case BlockType::Snow:  return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
+        case BlockType::Cobblestone: {
+            float cobble = std::sin(static_cast<float>(wx) * 2.1f + static_cast<float>(wy) * 1.3f +
+                                    static_cast<float>(wz) * 1.7f) * 0.5f + 0.5f;
+            return {0.38f + cobble * 0.08f, 0.38f + cobble * 0.08f, 0.40f + cobble * 0.08f};
+        }
+        case BlockType::DungeonBrick: {
+            // Dark, slightly blue dungeon masonry with per-brick tone shifts.
+            float brick = static_cast<float>(ColorHash(wx / 2, wy, wz / 2) & 3u) * 0.018f;
+            return {0.22f + brick + n * 0.05f,
+                    0.24f + brick + n * 0.05f,
+                    0.30f + brick + n * 0.05f};
+        }
+        case BlockType::MossyBrick: {
+            return {0.18f + n * 0.035f, 0.27f + n * 0.045f, 0.20f + n * 0.03f};
+        }
+        case BlockType::GlowCrystal: {
+            return {0.45f, 0.90f, 1.00f};
+        }
+        case BlockType::Brazier: {
+            return {1.00f, 0.36f, 0.06f};
+        }
+        case BlockType::StairTread:
+        case BlockType::StairHeader: {
+            uint32_t h = ColorHash(wx, wy, wz) & 3u;
+            float tone = static_cast<float>(h) * 0.018f;
+            return {0.50f + tone, 0.48f + tone, 0.45f + tone};
+        }
+        default: return {1.00f, 0.00f, 1.00f};
     }
+}
+
+float Chunk::GetBlockMaterial(BlockType type) {
+    switch (type) {
+        case BlockType::Water:       return 1.0f; // animated + specular water
+        case BlockType::Lava:
+        case BlockType::GlowCrystal:
+        case BlockType::Brazier:     return 2.0f; // emissive
+        default:                     return 0.0f;
+    }
+}
+
+void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
+    // A handful of lights per chunk is plenty; nearby chunks supply the rest.
+    // Deduplicate so a lava pool does not spam the constant buffer.
+    for (const VoxelLight& existing : m_lights) {
+        float dx = existing.position.x - (static_cast<float>(wx) + 0.5f);
+        float dy = existing.position.y - (static_cast<float>(wy) + 0.5f);
+        float dz = existing.position.z - (static_cast<float>(wz) + 0.5f);
+        if (dx * dx + dy * dy + dz * dz < 9.0f) return;
+    }
+    if (m_lights.size() >= 28) return;
+
+    VoxelLight light;
+    light.position = {static_cast<float>(wx) + 0.5f,
+                      static_cast<float>(wy) + 0.5f,
+                      static_cast<float>(wz) + 0.5f};
+    if (type == BlockType::GlowCrystal) {
+        light.color = {0.32f, 0.74f, 1.00f};
+        light.radius = 10.0f;
+        light.intensity = 1.40f;
+    } else if (type == BlockType::Brazier) {
+        light.color = {1.00f, 0.42f, 0.12f};
+        light.radius = 11.0f;
+        light.intensity = 2.10f;
+    } else {
+        light.color = {1.00f, 0.36f, 0.10f};
+        light.radius = 10.0f;
+        light.intensity = 1.40f;
+    }
+    m_lights.push_back(light);
 }
 
 bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {
     BlockType b = GetNeighborBlock(x, y, z, worldNoise);
-    return b != BlockType::Air && b != BlockType::Water;
+    if (b == BlockType::Air || b == BlockType::Water) return false;
+    if (b == BlockType::Brazier || b == BlockType::GlowCrystal) return false;
+    return true;
 }

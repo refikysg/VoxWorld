@@ -44,6 +44,9 @@ private:
     void RequestChunkLoads(int playerCX, int playerCZ);
     void ProcessCompletedMeshes(Renderer& renderer, int maxUploads);
     void UnloadDistantChunks(int playerCX, int playerCZ);
+    void GatherLights(const Camera& camera);
+
+    Renderer& m_renderer;
 
     std::unordered_map<uint64_t, LoadedChunk> m_loadedChunks;
     std::unordered_set<uint64_t>              m_pendingChunks;

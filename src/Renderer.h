@@ -12,25 +12,45 @@
 
 using Microsoft::WRL::ComPtr;
 
+constexpr int MAX_POINT_LIGHTS = 20;
+
 struct Vertex {
     DirectX::XMFLOAT3 position;
     DirectX::XMFLOAT3 normal;
     DirectX::XMFLOAT3 color;
     float             ao;
-    float             skylight; // Minecraft skylight level (0.0 underground/in cave to 1.0 open sky)
+    float             skylight; // 0 = deep underground, 1 = open sky
+    float             material; // 0 = solid, 1 = water, 2 = emissive
+};
+
+// A procedural light source placed by the world generator (glowing crystal,
+// lava pool, dungeon sconce...).  Chunks expose the ones they contain and the
+// WorldManager forwards the nearest ones to the renderer every frame.
+struct VoxelLight {
+    DirectX::XMFLOAT3 position = {0.0f, 0.0f, 0.0f};
+    float             radius   = 10.0f;
+    DirectX::XMFLOAT3 color    = {1.0f, 1.0f, 1.0f};
+    float             intensity = 1.0f;
 };
 
 struct alignas(16) CBPerFrame {
     DirectX::XMMATRIX viewProj;
+    DirectX::XMMATRIX invViewProj;
     DirectX::XMFLOAT3 cameraPos;
+    float             time;
+    DirectX::XMFLOAT3 sunDir;
     float             fogStart;
-    DirectX::XMFLOAT3 lightDir;
+    DirectX::XMFLOAT3 sunColor;
     float             fogEnd;
-    DirectX::XMFLOAT4 fogColor;
-    DirectX::XMFLOAT3 torchPos;
-    float             torchRadius;
-    DirectX::XMFLOAT3 torchColor;
+    DirectX::XMFLOAT3 skyColor;
+    float             ambientStrength;
+    DirectX::XMFLOAT3 groundColor;
     float             padding;
+    DirectX::XMFLOAT4 fogColor;
+    DirectX::XMFLOAT4 lightPos[MAX_POINT_LIGHTS];   // xyz = position, w = radius
+    DirectX::XMFLOAT4 lightColor[MAX_POINT_LIGHTS]; // rgb = color, w = intensity
+    int               lightCount;
+    DirectX::XMFLOAT3 padding2;
 };
 
 struct ChunkGPUData {
@@ -44,18 +64,21 @@ public:
     bool Initialize(HWND hwnd, int width, int height);
     void Shutdown();
 
-    void BeginFrame(const Camera& camera);
+    void BeginFrame(const Camera& camera, float dt);
     void EndFrame();
 
     ChunkGPUData CreateChunkBuffers(const std::vector<Vertex>& vertices,
                                     const std::vector<uint32_t>& indices);
     void DrawChunk(const ChunkGPUData& data);
 
+    void SetPointLights(const std::vector<VoxelLight>& lights) { m_pointLights = lights; }
+    void SetUnderground(bool underground) { m_underground = underground; }
+
     int GetWidth()  const { return m_width; }
     int GetHeight() const { return m_height; }
     void Resize(int width, int height);
 
-    void SetFog(float start, float end, DirectX::XMFLOAT4 color = {0.55f, 0.78f, 0.95f, 1.0f}) {
+    void SetFog(float start, float end, DirectX::XMFLOAT4 color = {0.66f, 0.80f, 0.93f, 1.0f}) {
         m_fogStart = start;
         m_fogEnd   = end;
         m_fogColor = color;
@@ -68,9 +91,11 @@ private:
     bool CreateInputLayout(ID3DBlob* vsBlob);
     bool CreateConstantBuffer();
     void SetupRasterizer();
+    void DrawSky();
 
     int m_width  = 0;
     int m_height = 0;
+    float m_time = 0.0f;
 
     ComPtr<ID3D11Device>           m_device;
     ComPtr<ID3D11DeviceContext>    m_context;
@@ -81,12 +106,19 @@ private:
 
     ComPtr<ID3D11VertexShader>     m_vertexShader;
     ComPtr<ID3D11PixelShader>      m_pixelShader;
+    ComPtr<ID3D11VertexShader>     m_skyVertexShader;
+    ComPtr<ID3D11PixelShader>      m_skyPixelShader;
     ComPtr<ID3D11InputLayout>      m_inputLayout;
     ComPtr<ID3D11Buffer>           m_constantBuffer;
     ComPtr<ID3D11RasterizerState>  m_rasterizerState;
+    ComPtr<ID3D11RasterizerState>  m_skyRasterizerState;
     ComPtr<ID3D11DepthStencilState> m_depthStencilState;
+    ComPtr<ID3D11DepthStencilState> m_skyDepthStencilState;
 
-    float             m_fogStart = 100.0f;
-    float             m_fogEnd   = 200.0f;
-    DirectX::XMFLOAT4 m_fogColor = {0.55f, 0.78f, 0.95f, 1.0f};
+    std::vector<VoxelLight> m_pointLights;
+
+    bool  m_underground = false;
+    float m_fogStart = 100.0f;
+    float m_fogEnd   = 200.0f;
+    DirectX::XMFLOAT4 m_fogColor = {0.66f, 0.80f, 0.93f, 1.0f};
 };

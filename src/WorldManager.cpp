@@ -4,9 +4,8 @@
 #include <vector>
 
 WorldManager::WorldManager(Renderer& renderer, int renderDistance)
-    : m_renderDistance(renderDistance)
+    : m_renderer(renderer), m_renderDistance(renderDistance)
 {
-    (void)renderer;
     m_worldNoise.Initialize(1337);
 }
 
@@ -28,9 +27,48 @@ void WorldManager::Update(const Camera& camera) {
         UnloadDistantChunks(playerCX, playerCZ);
     }
 
-    // Upload up to 4 completed meshes per frame
-    // (We need access to Renderer but we received it in constructor;
-    //  for simplicity, we'll store a reference)
+    // Let the renderer boost the handheld light while underground.
+    float riverFactor = 0.0f;
+    float surfaceHeight = m_worldNoise.GetSurfaceHeight(pos.x, pos.z, riverFactor);
+    m_renderer.SetUnderground(pos.y < surfaceHeight - 2.0f);
+
+    GatherLights(camera);
+}
+
+void WorldManager::GatherLights(const Camera& camera) {
+    DirectX::XMFLOAT3 eye = camera.GetPosition();
+
+    struct Candidate {
+        VoxelLight light;
+        float      distSq;
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(64);
+
+    // Emissive blocks are baked into chunk data, so the renderer only needs
+    // the handful of sources near the camera each frame.
+    constexpr float MAX_LIGHT_DIST_SQ = 56.0f * 56.0f;
+    for (const auto& [key, lc] : m_loadedChunks) {
+        for (const VoxelLight& light : lc.chunk->GetLights()) {
+            float dx = light.position.x - eye.x;
+            float dy = light.position.y - eye.y;
+            float dz = light.position.z - eye.z;
+            float distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < MAX_LIGHT_DIST_SQ)
+                candidates.push_back({light, distSq});
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+        [](const Candidate& a, const Candidate& b) { return a.distSq < b.distSq; });
+
+    std::vector<VoxelLight> nearest;
+    nearest.reserve(MAX_POINT_LIGHTS - 1);
+    for (const Candidate& candidate : candidates) {
+        if (static_cast<int>(nearest.size()) >= MAX_POINT_LIGHTS - 1) break;
+        nearest.push_back(candidate.light);
+    }
+    m_renderer.SetPointLights(nearest);
 }
 
 void WorldManager::Render(Renderer& renderer) {

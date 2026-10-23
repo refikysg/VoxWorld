@@ -3,9 +3,9 @@
 using namespace DirectX;
 
 Camera::Camera()
-    : m_position{0.0f, 75.0f, 0.0f}
-    , m_yaw{0.0f}
-    , m_pitch{0.0f}
+    : m_position{0.0f, 68.0f, 4.0f}
+    , m_yaw{XM_PI}              // look toward the river valley at spawn
+    , m_pitch{0.55f}            // angled down to show the river and terraces
 {
 }
 

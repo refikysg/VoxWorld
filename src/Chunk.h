@@ -2,9 +2,9 @@
 
 #include "Renderer.h"
 #include "WorldNoise.h"
-#include <vector>
 #include <cstdint>
 #include <array>
+#include <vector>
 
 constexpr int CHUNK_SIZE_X = 16;
 constexpr int CHUNK_SIZE_Y = 256;
@@ -36,18 +36,23 @@ public:
         return m_heightMap[z * CHUNK_SIZE_X + x];
     }
 
+    const std::vector<VoxelLight>& GetLights() const { return m_lights; }
+
 private:
     int m_chunkX;
     int m_chunkZ;
     std::array<BlockType, CHUNK_VOLUME> m_blocks;
     std::array<int16_t, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_heightMap;
+    std::vector<VoxelLight> m_lights;
 
     static int BlockIndex(int x, int y, int z) {
         return y * (CHUNK_SIZE_X * CHUNK_SIZE_Z) + z * CHUNK_SIZE_X + x;
     }
 
-    static DirectX::XMFLOAT3 GetBlockColor(BlockType type, int worldY = 0);
+    static DirectX::XMFLOAT3 GetBlockColor(BlockType type, int wx, int wy, int wz);
+    static float GetBlockMaterial(BlockType type);
     BlockType GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
     bool IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const;
+    void AddBlockLight(int wx, int wy, int wz, BlockType type);
 };

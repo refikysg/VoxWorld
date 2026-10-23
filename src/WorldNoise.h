@@ -2,6 +2,7 @@
 
 #include "FastNoiseLite.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -10,29 +11,75 @@ enum class BlockType : uint8_t {
     Grass,
     Dirt,
     Stone,
+    DeepStone,
     Sand,
+    Gravel,
     Water,
-    Snow
+    Lava,
+    Snow,
+    Cobblestone,
+    DungeonBrick,
+    MossyBrick,
+    GlowCrystal,
+    Brazier,
+    StairTread,
+    StairHeader
 };
 
+// Stair header voxels fill the air above a tread: they are solid for
+// collision / walkability but are not drawn (the tread above them is).
+inline bool IsStairHeader(BlockType type) {
+    return type == BlockType::StairHeader;
+}
+
+inline bool IsEmissiveBlock(BlockType type) {
+    return type == BlockType::Lava || type == BlockType::GlowCrystal ||
+           type == BlockType::Brazier;
+}
+
+// ---------------------------------------------------------------------------
+// WorldNoise
+//
+// A single deterministic world sampler.  Every value is a pure function of
+// world position, so chunks can be generated independently on worker threads.
+//
+// The generator layers three different systems:
+//   1. A gently terraced Cube-World style surface with mountains.
+//   2. Rivers whose width, depth, valley shape and water level adapt to the
+//      local slope and relief instead of cutting a constant trench.
+//   3. A deep, multi-level cave system that is connected to brick dungeons
+//      (rooms, corridors, shafts, sconces and lava pools).
+// ---------------------------------------------------------------------------
 struct WorldNoise {
     FastNoiseLite baseHeightNoise;
     FastNoiseLite mountainNoise;
+
+    // River network: a warped zero-contour gives long, organic river paths.
     FastNoiseLite riverNoise;
     FastNoiseLite riverWarp;
     FastNoiseLite riverWidthNoise;
 
-    // Cave 3D noise channels (Minecraft-style 3D noodle tunnels)
+    // Cave systems.  Two 3D fields intersected form the classic "noodle"
+    // tunnels; the remaining fields add chambers, width variation and
+    // surface entrances.
     FastNoiseLite caveNoise1;
     FastNoiseLite caveNoise2;
+    FastNoiseLite caveRadiusNoise;
     FastNoiseLite caveMaskNoise;
     FastNoiseLite caveEntranceNoise;
+    FastNoiseLite caveCavernNoise;
 
-    static constexpr int   SEA_LEVEL   = 46;
-    static constexpr float BASE_HEIGHT = 54.0f;
+    static constexpr int   SEA_LEVEL    = 46;
+    static constexpr float BASE_HEIGHT  = 54.0f;
+    static constexpr float TERRACE_STEP = 2.0f;
+    static constexpr int   DUNGEON_CELL = 44;
+
+    int m_seed = 1337;
 
     void Initialize(int seed = 1337) {
-        // 1. Plains / Rolling Hills: gentle, broad landscape for Cube World feel
+        m_seed = seed;
+
+        // 1. Plains / rolling hills, broad and calm for the Cube World feel.
         baseHeightNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         baseHeightNoise.SetFrequency(0.0030f);
         baseHeightNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
@@ -41,7 +88,7 @@ struct WorldNoise {
         baseHeightNoise.SetFractalGain(0.40f);
         baseHeightNoise.SetSeed(seed);
 
-        // 2. Mountain mask: smooth plateaus and rounded ridges
+        // 2. Mountain mask: smooth plateaus and rounded ridges.
         mountainNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         mountainNoise.SetFrequency(0.0016f);
         mountainNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
@@ -49,142 +96,919 @@ struct WorldNoise {
         mountainNoise.SetFractalGain(0.40f);
         mountainNoise.SetSeed(seed + 101);
 
-        // 3. Rivers: winding river networks with gentle domain warp
+        // 3. Rivers.
         riverNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         riverNoise.SetFrequency(0.0024f);
         riverNoise.SetFractalType(FastNoiseLite::FractalType_None);
         riverNoise.SetSeed(seed + 202);
 
         riverWarp.SetDomainWarpType(FastNoiseLite::DomainWarpType_OpenSimplex2);
-        riverWarp.SetFrequency(0.004f);
+        riverWarp.SetFrequency(0.0040f);
         riverWarp.SetDomainWarpAmp(25.0f);
         riverWarp.SetSeed(seed + 250);
 
-        // River width variation: modulates river width naturally (forming wide bays, lakes, and narrows)
         riverWidthNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         riverWidthNoise.SetFrequency(0.0018f);
         riverWidthNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
         riverWidthNoise.SetFractalOctaves(2);
         riverWidthNoise.SetSeed(seed + 280);
 
-        // 4. Caves: Minecraft-style 3D noodle worm tunnels
-        // Stretched in Y so tunnels have gentle, climbable slopes/steps
+        // 4. Caves.
+        // Y is stretched so noodle tunnels stay walkable instead of becoming
+        // vertical chimneys.  Slightly different frequencies keep the two
+        // fields from lining up into a regular lattice.
         caveNoise1.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveNoise1.SetFrequency(0.010f);
+        caveNoise1.SetFrequency(0.0100f);
         caveNoise1.SetFractalType(FastNoiseLite::FractalType_FBm);
         caveNoise1.SetFractalOctaves(2);
         caveNoise1.SetSeed(seed + 301);
 
         caveNoise2.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveNoise2.SetFrequency(0.010f);
+        caveNoise2.SetFrequency(0.0105f);
         caveNoise2.SetFractalType(FastNoiseLite::FractalType_FBm);
         caveNoise2.SetFractalOctaves(2);
         caveNoise2.SetSeed(seed + 302);
 
-        // Mask creates localized cave systems rather than swiss cheese everywhere
+        // Width modulation: makes tunnels pinch and swell naturally.
+        caveRadiusNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        caveRadiusNoise.SetFrequency(0.0180f);
+        caveRadiusNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
+        caveRadiusNoise.SetFractalOctaves(2);
+        caveRadiusNoise.SetSeed(seed + 305);
+
+        // Large clusters make sure caves appear as connected systems.
         caveMaskNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         caveMaskNoise.SetFrequency(0.0035f);
         caveMaskNoise.SetSeed(seed + 303);
 
-        // Entrance noise: creates 1 to 3 distinct surface entrance breaches per cave network
+        // Breaches through the surface.
         caveEntranceNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         caveEntranceNoise.SetFrequency(0.0065f);
         caveEntranceNoise.SetSeed(seed + 304);
+
+        // Big cheese caverns / underground halls.
+        caveCavernNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        caveCavernNoise.SetFrequency(0.0200f);
+        caveCavernNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
+        caveCavernNoise.SetFractalOctaves(2);
+        caveCavernNoise.SetFractalGain(0.45f);
+        caveCavernNoise.SetSeed(seed + 306);
     }
 
+    // -----------------------------------------------------------------------
+    // Small math helpers (kept on the type so callers can reuse them).
+    // -----------------------------------------------------------------------
+    static float Saturate(float v) { return std::clamp(v, 0.0f, 1.0f); }
+    static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+    static float SmoothStep(float edge0, float edge1, float x) {
+        float t = Saturate((x - edge0) / (edge1 - edge0));
+        return t * t * (3.0f - 2.0f * t);
+    }
+    static int FloorDiv(int a, int b) {
+        int q = a / b;
+        int r = a % b;
+        if (r != 0 && ((r < 0) != (b < 0))) --q;
+        return q;
+    }
+
+    // Stable integer hashing for dungeon layout / decoration.
+    static uint32_t Hash2(int x, int z, uint32_t seed) {
+        uint32_t h = static_cast<uint32_t>(x) * 0x9E3779B1u;
+        h ^= static_cast<uint32_t>(z) * 0x85EBCA77u;
+        h ^= seed;
+        h ^= h >> 15; h *= 0x2C1B3C6Du;
+        h ^= h >> 12; h *= 0x297A2D39u;
+        h ^= h >> 15;
+        return h;
+    }
+    static uint32_t Hash3(int x, int y, int z, uint32_t seed) {
+        return Hash2(x, z, seed ^ (static_cast<uint32_t>(y) * 0x27D4EB2Fu));
+    }
+
+    // -----------------------------------------------------------------------
+    // Terrain sampling
+    // -----------------------------------------------------------------------
     struct TerrainSample {
-        float height;      // Solid ground height (maxY)
-        float waterHeight; // Water surface height (if > height, there is water)
-        float riverFactor; // 0 to 1 river intensity
+        float height;       // Solid ground height (may be carved by caves)
+        float waterHeight;  // Water surface height (if > height, water exists)
+        float riverFactor;  // 0..1: how wet / sandy this column is
+        float slope;        // Approximate local slope in blocks per block
+        float mountain;     // 0..1: highland factor
     };
 
-    TerrainSample GetTerrainSample(float wx, float wz) const {
-        // Base plains: gentle rolling undulations
+    // Untouched landscape height (before terracing or river carving).
+    float RawHeight(float wx, float wz) const {
         float base = baseHeightNoise.GetNoise(wx, wz);
         float plains = base * 14.0f;
 
-        // Mountain ridges: smooth quadratic rise on top of plains
         float mtn = mountainNoise.GetNoise(wx, wz);
         float mountain = 0.0f;
         if (mtn > 0.05f) {
-            float t = (mtn - 0.05f) / 0.95f;
+            float t = Saturate((mtn - 0.05f) / 0.95f);
             float smoothMtn = t * t * (3.0f - 2.0f * t);
             mountain = smoothMtn * 38.0f;
         }
+        return BASE_HEIGHT + plains + mountain;
+    }
 
-        float rawHeight = BASE_HEIGHT + plains + mountain;
+    struct RiverField {
+        float r;    // |river noise|: zero on the river centreline
+        float wpx;  // warped noise-space coordinates (for width variation)
+        float wpz;
+    };
 
-        // 2. River distance field:
+    RiverField SampleRiver(float wx, float wz) const {
         float rwx = wx + 1500.0f;
         float rwz = wz + 1500.0f;
         riverWarp.DomainWarp(rwx, rwz);
         float r = std::abs(riverNoise.GetNoise(rwx, rwz));
+        return { r, rwx, rwz };
+    }
 
-        // Real-life dynamic river width:
-        // Modulated along the river's path: some sections narrow into winding straits (~12 blocks wide),
-        // while other bends expand into wide grand curves, river basins, and lake-like bays (~28-36 blocks wide).
-        float widthNoise = riverWidthNoise.GetNoise(rwx * 0.8f, rwz * 0.8f); // in [-1.0..1.0]
-        // Base width multiplier ranges from 0.75x up to 2.2x at wide curves/bays
-        float widthMult = 1.0f + widthNoise * 0.55f;
-        if (widthNoise > 0.2f) {
-            // Emphasize dramatic wide sections (river bends, basins, estuaries)
-            float bayFactor = (widthNoise - 0.2f) / 0.8f;
-            widthMult += bayFactor * bayFactor * 0.70f;
-        }
+    TerrainSample GetTerrainSample(float wx, float wz) const {
+        const float raw = RawHeight(wx, wz);
 
-        const float riverWaterWidth  = 0.045f * widthMult;
-        const float riverValleyWidth = 0.085f * widthMult;
+        // Local relief, computed from the smooth (un-terraced) landscape so
+        // the river can respond to the *terrain*, not to artificial steps.
+        constexpr float EPS = 3.0f;
+        float dhx = RawHeight(wx + EPS, wz) - RawHeight(wx - EPS, wz);
+        float dhz = RawHeight(wx, wz + EPS) - RawHeight(wx, wz - EPS);
+        float slope = std::sqrt(dhx * dhx + dhz * dhz) / (2.0f * EPS);
+        float steep = Saturate(slope * 7.0f);
+        float mountain = Saturate((raw - (BASE_HEIGHT + 12.0f)) / 38.0f);
 
-        // 3. Valley blending: within the river valley, smooth out rigid terracing steps
-        // so the river flows through a natural, continuous geological valley basin
-        constexpr float STEP_HEIGHT = 2.0f;
-        float stepNorm = rawHeight / STEP_HEIGHT;
+        // Terraced Cube World landscape.
+        float stepNorm = raw / TERRACE_STEP;
         float stepBase = std::floor(stepNorm);
         float stepFrac = stepNorm - stepBase;
-        float stepSmooth = stepFrac * stepFrac * stepFrac * (stepFrac * (stepFrac * 6.0f - 15.0f) + 10.0f);
-        float terracedHeight = (stepBase + stepSmooth) * STEP_HEIGHT;
+        float stepSmooth = stepFrac * stepFrac * stepFrac *
+                           (stepFrac * (stepFrac * 6.0f - 15.0f) + 10.0f);
+        // Soften the terraces: Cube World has stepped plateaus, but a fully
+        // quantised heightfield turns every gentle slope into a staircase.
+        // Blending toward the raw height keeps large readable blocks without
+        // the endless 2-block steps.
+        float terraced = Lerp(raw, (stepBase + stepSmooth) * TERRACE_STEP, 0.78f);
 
-        float valleyFactor = 0.0f;
-        if (r < riverValleyWidth) {
-            float vt = r / riverValleyWidth; // 0 at river center, 1 at valley rim
-            // Veloren Hermite curve for gentle valley slope
-            valleyFactor = 1.0f - (vt * vt * (3.0f - 2.0f * vt));
+        // --- River field ----------------------------------------------------
+        // Evaluate the warped river field and its gradient.  The gradient
+        // points toward the nearest bank, so stepping backwards along it
+        // finds the centreline.  Sampling the *centreline* terrain height
+        // gives every cross-section a single, level water surface (instead of
+        // each column inventing its own height, which produced staircase
+        // rivers and floating water walls).
+        RiverField rf  = SampleRiver(wx, wz);
+        RiverField rfX1 = SampleRiver(wx + EPS, wz);
+        RiverField rfX0 = SampleRiver(wx - EPS, wz);
+        RiverField rfZ1 = SampleRiver(wx, wz + EPS);
+        RiverField rfZ0 = SampleRiver(wx, wz - EPS);
+
+        float r = rf.r;
+        float gradX = (rfX1.r - rfX0.r) / (2.0f * EPS);
+        float gradZ = (rfZ1.r - rfZ0.r) / (2.0f * EPS);
+        float gradLen = std::sqrt(gradX * gradX + gradZ * gradZ) + 1e-5f;
+
+        // Width variation: wide, lazy bends and broad basins.
+        float widthNoise = riverWidthNoise.GetNoise(rf.wpx * 0.8f, rf.wpz * 0.8f);
+        float widthMult = 1.0f + widthNoise * 0.55f;
+        float bay = 0.0f;
+        if (widthNoise > 0.2f) {
+            float bayT = (widthNoise - 0.2f) / 0.8f;
+            bay = bayT * bayT;
+            widthMult += bay * 0.70f;
         }
 
-        // Near the river, blend from terraced steps to a smooth natural valley grade
-        float originalHeight = terracedHeight * (1.0f - valleyFactor * 0.75f) + rawHeight * (valleyFactor * 0.75f);
+        // Adaptation to the landscape:
+        //  * flat ground -> broad floodplain and wide river
+        //  * steep ground -> narrow, deep, rocky channel
+        //  * high ground   -> smaller alpine stream
+        float flatness = 1.0f / (1.0f + slope * 8.0f);
+        widthMult *= Lerp(0.48f, 1.30f, flatness);
+        widthMult *= Lerp(1.0f, 0.62f, mountain);
+        widthMult = (std::max)(widthMult, 0.30f);
 
-        // Valley carve: carves 2 to 4 blocks into the landscape before water begins
-        // In wide curves/bays, the valley broadens gracefully into the landscape
-        float valleyCarve = valleyFactor * 3.0f;
-        originalHeight -= valleyCarve;
+        const float waterWidth  = 0.045f * widthMult;
+        const float valleyWidth = waterWidth * (2.30f + flatness * 1.80f + bay * 1.40f);
 
-        float height = originalHeight;
+        float centerStep = (std::min)(r / gradLen, 26.0f);
+        float centerX = wx - (gradX / gradLen) * centerStep;
+        float centerZ = wz - (gradZ / gradLen) * centerStep;
+        float centerRaw = RawHeight(centerX, centerZ);
+        float surfaceY = centerRaw - 0.60f;
+        surfaceY = (std::min)(surfaceY, (std::max)(raw, centerRaw) + 1.0f);
+
+        float depth = 2.2f + bay * 1.3f + (widthMult - 1.0f) * 0.65f;
+        depth *= Lerp(1.0f, 0.55f, steep);
+        depth = std::clamp(depth, 1.1f, 4.0f);
+
+        float height = terraced;
         float waterHeight = static_cast<float>(SEA_LEVEL);
-        float riverFactor = 0.0f;
 
-        if (r < riverWaterWidth) {
-            float t = r / riverWaterWidth; // 0 at center, 1 at water edge
-            // Veloren Hermite cross-section: 1.0 at center, smoothly reaching 0 at banks
-            float nearCenter = 1.0f - (t * t * (3.0f - 2.0f * t));
+        // Wet / sandy factor, slightly wider than the water itself.
+        float riverFactor = Saturate(1.0f - SmoothStep(0.55f, 1.55f, r / waterWidth));
 
-            // Water surface rests inside the carved valley (with 1-2 blocks of exposed bank above water)
-            float localRiverWater = originalHeight - 0.5f;
+        if (r < valleyWidth) {
+            const float waterT = r / waterWidth;
+            float valleyTarget;
 
-            // Riverbed depth: slightly deeper in wide curves/bays (2.5 to 3.5 blocks)
-            float riverDepth = 2.5f + (widthMult > 1.2f ? 0.8f : 0.0f);
-            float bedDepth = nearCenter * riverDepth;
-            height = localRiverWater - bedDepth;
+            if (waterT < 1.0f) {
+                // U-shaped bed; shallow at the shore, deep in the middle.
+                float bedT = 1.0f - std::pow(waterT, 1.7f);
+                valleyTarget = surfaceY - depth * bedT;
+                waterHeight = (std::max)(waterHeight, surfaceY);
+            } else {
+                // Bank smoothly rises from the waterline to the surrounding
+                // relief instead of forming a constant-height trench.
+                const float ratio = waterWidth / valleyWidth;
+                float bankT = (r / valleyWidth - ratio) / (std::max)(1.0f - ratio, 1e-4f);
+                bankT = SmoothStep(0.0f, 1.0f, bankT);
+                valleyTarget = Lerp(surfaceY, raw, bankT);
+            }
 
-            // Water fills the channel completely
-            waterHeight = (std::max)(waterHeight, localRiverWater);
-            riverFactor = nearCenter;
-        } else if (valleyFactor > 0.0f) {
-            // In the immediate sandy beach / riverbank zone
-            riverFactor = valleyFactor * 0.35f;
+            float valleyT = r / valleyWidth;
+            float inside = 1.0f - SmoothStep(0.82f, 1.0f, valleyT);
+            height = Lerp(terraced, valleyTarget, inside);
         }
 
-        return { height, waterHeight, riverFactor };
+        return { height, waterHeight, riverFactor, slope, mountain };
+    }
+
+    // -----------------------------------------------------------------------
+    // Caves
+    // -----------------------------------------------------------------------
+    struct CaveColumn {
+        bool  active;
+        float cluster;
+        float entrance;
+    };
+
+    CaveColumn GetCaveColumn(float wx, float wz) const {
+        float cluster = caveMaskNoise.GetNoise(wx, wz);
+        float entrance = caveEntranceNoise.GetNoise(wx, wz);
+        return { cluster > 0.28f, cluster, entrance };
+    }
+
+    enum class CaveHit : uint8_t { None, Air, Crystal };
+
+    CaveHit ProbeCave(float wx, float wy, float wz, const CaveColumn& col,
+                      float terrainHeight, float riverFactor) const {
+        if (!col.active) return CaveHit::None;
+        if (wy <= 2.0f || wy > terrainHeight + 1.0f) return CaveHit::None;
+
+        // Keep the riverbed watertight.
+        if (riverFactor > 0.06f && wy > terrainHeight - 5.0f) return CaveHit::None;
+
+        constexpr float Y_STRETCH = 1.45f;
+        float c1 = caveNoise1.GetNoise(wx, wy * Y_STRETCH, wz);
+        float c2 = caveNoise2.GetNoise(wx, wy * Y_STRETCH, wz);
+        float tunnelDist = c1 * c1 + c2 * c2;
+
+        float radiusN = caveRadiusNoise.GetNoise(wx * 0.85f, wy * 1.10f, wz * 0.85f);
+        float radiusSq = 0.016f + (radiusN * 0.5f + 0.5f) * 0.020f;
+
+        bool deep = wy < terrainHeight - 7.0f;
+
+        // Large cave halls: broad, irregular chambers that break up the
+        // noodle-tunnel repetition and create vertical drama.
+        if (deep) {
+            float cavern = caveCavernNoise.GetNoise(wx, wy, wz);
+            if (cavern > 0.54f) return CaveHit::Air;
+        }
+
+        if (tunnelDist < radiusSq) {
+            // Near the surface, allow more tunnels to breach than before,
+            // but keep the opening localised to entrance-noise peaks.  A
+            // fully permissive check turned entire regions into open-pit
+            // chasms; a low positive threshold gives more cave mouths
+            // without shredding the landscape.
+            if (wy > terrainHeight - 5.0f && col.entrance < 0.12f) return CaveHit::None;
+            return CaveHit::Air;
+        }
+
+        // Rare glowing crystal seams embedded in the tunnel walls.
+        if (deep && tunnelDist < radiusSq * 1.12f) {
+            uint32_t h = Hash3(static_cast<int>(std::floor(wx)),
+                               static_cast<int>(std::floor(wy)),
+                               static_cast<int>(std::floor(wz)),
+                               static_cast<uint32_t>(m_seed) + 0x51EDu);
+            if ((h % 173u) == 0u) return CaveHit::Crystal;
+        }
+
+        return CaveHit::None;
+    }
+
+    // -----------------------------------------------------------------------
+    // Dungeons
+    //
+    // Placed on a lattice of 44x44 cells.  Each cell may contain a brick room.
+    // Cells are grouped into 2x2 districts which share a floor depth, so
+    // corridors between neighbouring rooms connect cleanly.  Every room has a
+    // spiral access shaft down to the caves, and every district with at least
+    // one room gets a surface entrance shaft.
+    // -----------------------------------------------------------------------
+    struct DungeonRoom {
+        bool  exists   = false;
+        int   cellX    = 0;
+        int   cellZ    = 0;
+        int   centerX  = 0;
+        int   centerZ  = 0;
+        int   halfX    = 0;
+        int   halfZ    = 0;
+        int   floorY   = 0;
+        int   ceilY    = 0;
+        int   level    = 0;
+        int   shaftX   = 0;
+        int   shaftZ   = 0;
+        bool  entrance = false;
+        bool  lava     = false;
+    };
+
+    bool CellHasRoom(int gx, int gz) const {
+        uint32_t h = Hash2(gx, gz, static_cast<uint32_t>(m_seed) + 0xD0061u);
+        return (h % 100u) < 62u;
+    }
+
+    bool GetRoom(int gx, int gz, DungeonRoom& room) const {
+        room = DungeonRoom{};
+        uint32_t h = Hash2(gx, gz, static_cast<uint32_t>(m_seed) + 0xD0061u);
+        if ((h % 100u) >= 62u) return false;
+
+        uint32_t d = Hash2(gx >> 1, gz >> 1, static_cast<uint32_t>(m_seed) + 0xD1571u);
+
+        room.exists = true;
+        room.cellX = gx;
+        room.cellZ = gz;
+        room.level = static_cast<int>(d & 1u);
+        room.floorY = (room.level == 0) ? 28 + static_cast<int>((d >> 8) % 4u)
+                                        : 13 + static_cast<int>((d >> 10) % 4u);
+        room.halfX = 5 + static_cast<int>((h >> 3) % 4u);
+        room.halfZ = 5 + static_cast<int>((h >> 9) % 4u);
+        int height = 5 + static_cast<int>((h >> 15) % 3u);
+        room.ceilY = room.floorY + height;
+
+        int marginX = DUNGEON_CELL - room.halfX * 2 - 5;
+        int marginZ = DUNGEON_CELL - room.halfZ * 2 - 5;
+        room.centerX = gx * DUNGEON_CELL + room.halfX + 2 +
+                       static_cast<int>((h >> 17) % static_cast<uint32_t>(marginX));
+        room.centerZ = gz * DUNGEON_CELL + room.halfZ + 2 +
+                       static_cast<int>((h >> 23) % static_cast<uint32_t>(marginZ));
+
+        // Guarantee at least one surface entrance shaft per 2x2 district.
+        // Pick one existing room deterministically (starting from a district-
+        // hash-selected cell and rotating until a room is found).  The old
+        // per-room 20% roll left entire connected dungeon networks sealed.
+        int districtX = (gx >> 1) * 2;
+        int districtZ = (gz >> 1) * 2;
+        int startCell = static_cast<int>((d >> 16) % 4u);
+        int chosenCell = -1;
+        for (int k = 0; k < 4; ++k) {
+            int idx = (startCell + k) & 3;
+            int cx = districtX + (idx & 1);
+            int cz = districtZ + (idx >> 1);
+            if (CellHasRoom(cx, cz)) {
+                chosenCell = idx;
+                break;
+            }
+        }
+        int myCell = (gx & 1) | ((gz & 1) << 1);
+        room.entrance = (chosenCell == myCell);
+        room.lava     = (((h >> 7) % 6u) == 0u);
+
+        int sx = (h & 0x0040u) ? 1 : -1;
+        int sz = (h & 0x0080u) ? 1 : -1;
+        // Keep the stair two blocks inside the walls: the shaft's outer ring
+        // must never overlap the shell's wall ring.
+        int insetX = (std::max)(room.halfX - 3, 2);
+        int insetZ = (std::max)(room.halfZ - 3, 2);
+        room.shaftX = room.centerX + sx * insetX;
+        room.shaftZ = room.centerZ + sz * insetZ;
+        return true;
+    }
+
+    struct ColumnContext {
+        TerrainSample terrain;
+        CaveColumn    cave;
+        std::array<DungeonRoom, 9> rooms;
+        int roomCount = 0;
+    };
+
+    const DungeonRoom* FindRoom(const ColumnContext& ctx, int gx, int gz) const {
+        for (int i = 0; i < ctx.roomCount; ++i) {
+            const DungeonRoom& r = ctx.rooms[i];
+            if (r.exists && r.cellX == gx && r.cellZ == gz) return &r;
+        }
+        return nullptr;
+    }
+
+    ColumnContext GetColumnContext(float wx, float wz) const {
+        ColumnContext ctx;
+        ctx.terrain = GetTerrainSample(wx, wz);
+        ctx.cave = GetCaveColumn(wx, wz);
+
+        int ix = static_cast<int>(std::floor(wx));
+        int iz = static_cast<int>(std::floor(wz));
+        int gx = FloorDiv(ix, DUNGEON_CELL);
+        int gz = FloorDiv(iz, DUNGEON_CELL);
+
+        // Start with the column's own cell.  Entry order matters: whichever
+        // room is evaluated first wins, and rooms never intrude on other
+        // cells, so this keeps each chunk independent of which neighbour
+        // happened to be looked up first.
+        DungeonRoom own;
+        if (GetRoom(gx, gz, own)) ctx.rooms[ctx.roomCount++] = own;
+
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dz == 0) continue;
+                DungeonRoom room;
+                if (GetRoom(gx + dx, gz + dz, room)) {
+                    ctx.rooms[ctx.roomCount++] = room;
+                }
+            }
+        }
+        return ctx;
+    }
+
+    BlockType ShellBlock(int wx, int wy, int wz) const {
+        uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xB01Bu);
+        if ((h & 15u) == 0u) return BlockType::Cobblestone;
+        return ((h & 7u) < 2u) ? BlockType::MossyBrick : BlockType::DungeonBrick;
+    }
+
+    bool IsDungeonSealed(const DungeonRoom& room, const TerrainSample& ts) const {
+        if (ts.height < static_cast<float>(room.ceilY) + 4.0f) return false;
+        if (ts.riverFactor > 0.08f && ts.height < static_cast<float>(room.ceilY) + 8.0f)
+            return false;
+        return true;
+    }
+
+    // Entrance eligibility is terrain-dependent, so it cannot live in the
+    // room record (rooms are shared with every neighbouring column context).
+    bool EntranceShaftAllowed(const DungeonRoom& room, const TerrainSample& ts) const {
+        if (ts.riverFactor > 0.05f) return false;
+        if (ts.height < SEA_LEVEL + 2.0f) return false;
+        if (ts.height < static_cast<float>(room.ceilY) + 5.0f) return false;
+        return true;
+    }
+
+    struct DungeonSample {
+        bool      active = false;
+        BlockType type   = BlockType::Air;
+    };
+
+    // Bounding-box prepass: avoids 9x room evaluations for every air voxel
+    // above a dungeon system, which keeps chunk generation fast.
+    bool DungeonNear(const ColumnContext& ctx, int wx, int wy, int wz) const {
+        for (int i = 0; i < ctx.roomCount; ++i) {
+            const DungeonRoom& room = ctx.rooms[i];
+            // The stair descends from just below the room floor to the base
+            // of the world; the box covers both the shell and that shaft.
+            const int bottom = 4;
+            int top = room.ceilY + 2;
+            if (room.entrance) top = static_cast<int>(ctx.terrain.height) + 2;
+            if (wy < bottom || wy > top) continue;
+            int boxMinX = (std::min)(room.centerX - room.halfX - 1, room.shaftX - 2);
+            int boxMaxX = (std::max)(room.centerX + room.halfX + 1, room.shaftX + 2);
+            int boxMinZ = (std::min)(room.centerZ - room.halfZ - 1, room.shaftZ - 2);
+            int boxMaxZ = (std::max)(room.centerZ + room.halfZ + 1, room.shaftZ + 2);
+            if (wx < boxMinX || wx > boxMaxX) continue;
+            if (wz < boxMinZ || wz > boxMaxZ) continue;
+            return true;
+        }
+        return false;
+    }
+
+    bool SampleDungeon(int wx, int wy, int wz, const ColumnContext& ctx,
+                       DungeonSample& out) const {
+        if (wy < 3) return false;
+        if (!DungeonNear(ctx, wx, wy, wz)) return false;
+
+        for (int i = 0; i < ctx.roomCount; ++i) {
+            const DungeonRoom& room = ctx.rooms[i];
+
+            if (room.entrance && EntranceShaftAllowed(room, ctx.terrain) &&
+                SampleEntranceShaft(room, ctx, wx, wy, wz, out))
+                return true;
+
+            if (!IsDungeonSealed(room, ctx.terrain)) continue;
+
+            // Room box, expanded for the stair footprint (the shaft sits two
+            // blocks inside the walls, so it can poke past the box corner).
+            int boxMinX = (std::min)(room.centerX - room.halfX - 1, room.shaftX - 2);
+            int boxMaxX = (std::max)(room.centerX + room.halfX + 1, room.shaftX + 2);
+            int boxMinZ = (std::min)(room.centerZ - room.halfZ - 1, room.shaftZ - 2);
+            int boxMaxZ = (std::max)(room.centerZ + room.halfZ + 1, room.shaftZ + 2);
+            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
+
+            // Vertical shaft (room floor -> deep caves), with a spiral stair.
+            if (SampleDownShaft(room, wx, wy, wz, out)) return true;
+
+            // Room interior and shell.
+            if (SampleRoom(room, wx, wy, wz, out)) return true;
+
+            // Corridors carve through the shell, including doorways.
+            if (SampleCorridor(room, ctx, wx, wy, wz, out)) return true;
+        }
+        return false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Helical dungeon stair (walking only -- jumping is not required).
+    //
+    // The stair footprint is a 3x3 column set: the 8 perimeter cells are the
+    // stair ring, and the centre is the walkable well between two 2-block
+    // tall steps.  Each ring cell has a tread band 2 voxels tall:
+    //
+    //   row y (tread band base)  sector
+    //   floorY - 1               0
+    //   floorY - 3               1
+    //   floorY - 5               2   ...  descending clockwise
+    //
+    // Voxels inside a band use a small "header" block (a 1-block-thick slab at
+    // the bottom of the voxel).  The mesh builder only emits the top face and
+    // marks the cell as fully solid for the walkability solver, so the stair
+    // moves in exact 1-block steps with no half steps and no head bumping.
+    // -----------------------------------------------------------------------
+    static constexpr BlockType STAIR_TREAD = BlockType::StairTread;
+    static constexpr BlockType STAIR_HEADER = BlockType::StairHeader;
+
+    static int StairSector(int dx, int dz) {
+        // 8 perimeter cells -> 8 angular sectors.
+        float angle = std::atan2(static_cast<float>(dz), static_cast<float>(dx));
+        int sector = static_cast<int>(std::floor(((angle + 3.14159265f) /
+                        6.28318531f) * 8.0f)) % 8;
+        if (sector < 0) sector += 8;
+        return sector;
+    }
+
+    // Returns false if (dx,dz) is not a perimeter cell of the 3x3 footprint.
+    static bool StairRingCell(int dx, int dz, int& outSector) {
+        if ((dx == 0 && dz == 0) || std::abs(dx) > 1 || std::abs(dz) > 1) return false;
+        outSector = StairSector(dx, dz);
+        return true;
+    }
+
+    bool SampleDownShaft(const DungeonRoom& room, int wx, int wy, int wz,
+                         DungeonSample& out) const {
+        if (wy < 4 || wy >= room.floorY) return false;
+
+        int sdx = wx - room.shaftX;
+        int sdz = wz - room.shaftZ;
+        int adx = std::abs(sdx);
+        int adz = std::abs(sdz);
+        if (adx > 2 || adz > 2) return false;
+
+        out.active = true;
+
+        // Outer wall ring (solid) -- only beside the carved 3x3 well.  The
+        // raw rock around the shaft is intentionally left untouched: cave
+        // tunnels may breach into the stair from any side.
+        if (adx == 2 || adz == 2) {
+            out.type = ShellBlock(wx, wy, wz);
+            return true;
+        }
+
+        // Bottom landing, 3x3.
+        int depth = room.floorY - wy;
+        if (depth <= 2) {
+            out.type = (wy == room.floorY - 1) ? BlockType::Cobblestone : BlockType::Air;
+            return true;
+        }
+
+        // Centre of the ring: open well all the way down.
+        if (sdx == 0 && sdz == 0) {
+            out.type = BlockType::Air;
+            return true;
+        }
+
+        // Perimeter stair ring.  Each step is a 2-voxel-tall band whose base
+        // is (sector + 8k): even voxels are the solid tread, odd voxels are
+        // the header above it (solid in the walkability solver, but only the
+        // tread surface is meshed).
+        int sector = 0;
+        StairRingCell(sdx, sdz, sector);
+        int phase = (wy - (room.floorY - 1)) % 8;
+        if (phase < 0) phase += 8;
+        if (phase == sector) {
+            out.type = STAIR_TREAD;
+            return true;
+        }
+        if ((phase + 7) % 8 == sector) {
+            out.type = STAIR_HEADER;
+            return true;
+        }
+        out.type = BlockType::Air;
+        return true;
+    }
+
+    bool SampleEntranceShaft(const DungeonRoom& room, const ColumnContext& ctx,
+                             int wx, int wy, int wz, DungeonSample& out) const {
+        const TerrainSample& ts = ctx.terrain;
+        if (ts.riverFactor > 0.05f) return false;
+        if (ts.height < SEA_LEVEL + 2.0f) return false;
+        if (ts.height < static_cast<float>(room.ceilY) + 5.0f) return false;
+
+        int topY = static_cast<int>(std::floor(ts.height));
+        if (wy < room.ceilY || wy > topY) return false;
+
+        int sdx = wx - room.shaftX;
+        int sdz = wz - room.shaftZ;
+        int adx = std::abs(sdx);
+        int adz = std::abs(sdz);
+
+        // Surface rim: a weathered ring of brick/cobble around the opening.
+        if (wy >= topY - 1 && adx <= 3 && adz <= 3) {
+            out.active = true;
+            if (adx <= 1 && adz <= 1) {
+                out.type = BlockType::Air;
+            } else {
+                uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xEA57u);
+                out.type = (h & 1u) ? BlockType::Cobblestone : BlockType::DungeonBrick;
+            }
+            return true;
+        }
+
+        if (adx > 2 || adz > 2) return false;
+
+        out.active = true;
+        if (adx <= 1 && adz <= 1) {
+            out.type = BlockType::Air;
+            if (wy % 3 == 0) {
+                int dir = (wy / 3) % 4;
+                int ox = (dir == 0) ? 1 : (dir == 1) ? -1 : 0;
+                int oz = (dir == 2) ? 1 : (dir == 3) ? -1 : 0;
+                if (sdx == ox && sdz == oz) out.type = ShellBlock(wx, wy, wz);
+            }
+            return true;
+        }
+
+        // Sconces down the entrance shaft.
+        if ((wy % 7 == 0) && (Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0x5C0Eu) & 3u) == 0u)
+            out.type = BlockType::Brazier;
+        else
+            out.type = ShellBlock(wx, wy, wz);
+        return true;
+    }
+
+    // Room fixtures (pillars, dais, lava, sconces).  Runs before corridors and
+    // the shell so nothing can overwrite them.
+    bool SampleRoomDetails(const DungeonRoom& room, int wx, int wy, int wz,
+                           DungeonSample& out) const {
+        int dx = wx - room.centerX;
+        int dz = wz - room.centerZ;
+        int adx = std::abs(dx);
+        int adz = std::abs(dz);
+
+        if (adx > room.halfX || adz > room.halfZ) return false;
+        if (wy < room.floorY || wy >= room.ceilY) return false;
+
+        // Doorway lanes are kept clear: the 3-wide cross through the room
+        // centre is the only guaranteed path between corridors without
+        // block breaking, so nothing may stand in it.
+        bool doorwayLane = (wy <= room.floorY + 1) && (adx <= 1 || adz <= 1);
+        if (doorwayLane) {
+            out.active = true;
+            out.type = BlockType::Air;
+            return true;
+        }
+
+        out.active = true;
+        out.type = BlockType::Air;
+
+        // Corner pillars.
+        if (adx == room.halfX - 2 && adz == room.halfZ - 2)
+            out.type = ShellBlock(wx, wy, wz);
+
+        // Central dais with a beacon.
+        if (wy == room.floorY && adx <= 1 && adz <= 1)
+            out.type = BlockType::DungeonBrick;
+        if (wy == room.floorY + 1 && adx == 0 && adz == 0)
+            out.type = BlockType::GlowCrystal;
+
+        // Lava pool in one corner (decorative only: there is no gameplay).
+        if (room.lava && wy == room.floorY &&
+            dx >= room.halfX - 3 && dz >= room.halfZ - 3)
+            out.type = BlockType::Lava;
+
+        // Two opposing wall sconces (plus the dais beacon) instead of a light
+        // on every wall.  Sparse lights keep deep, readable shadows.
+        if (wy == room.floorY + 2 && adx == room.halfX && dz == 0)
+            out.type = BlockType::Brazier;
+
+        // Rubble and beams are gone: they cluttered corridors and, without
+        // block breaking, every obstruction is permanent.  The ground floor of
+        // a room must stay reliably walkable from every doorway to the shaft.
+        return true;
+    }
+
+    bool SampleRoom(const DungeonRoom& room, int wx, int wy, int wz,
+                    DungeonSample& out) const {
+        int adx = std::abs(wx - room.centerX);
+        int adz = std::abs(wz - room.centerZ);
+
+        // Solid one-block slab floor spanning the whole room cell.  Every
+        // corridor connects at this exact level, so nothing floats or dips.
+        if (wy == room.floorY - 1 && adx <= room.halfX + 1 && adz <= room.halfZ + 1) {
+            uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF100u);
+            out.active = true;
+            out.type = (h & 3u) != 0u ? BlockType::Cobblestone : BlockType::MossyBrick;
+            return true;
+        }
+
+        // Ceiling.
+        if (wy == room.ceilY && adx <= room.halfX + 1 && adz <= room.halfZ + 1) {
+            out.active = true;
+            out.type = ShellBlock(wx, wy, wz);
+            return true;
+        }
+
+        // Shaft access hole through the slab: the stair below carries on
+        // upward through the surface entrance shaft.
+        if (wy == room.floorY - 1 &&
+            wx >= room.shaftX - 1 && wx <= room.shaftX + 1 &&
+            wz >= room.shaftZ - 1 && wz <= room.shaftZ + 1) {
+            out.active = true;
+            out.type = BlockType::Air;
+            return true;
+        }
+
+        // One extra open layer above the ceiling so corridors, which are
+        // carved two layers higher than the room, always meet the interior.
+        if (wy == room.ceilY + 1 && adx <= room.halfX && adz <= room.halfZ) {
+            out.active = true;
+            out.type = BlockType::Air;
+            return true;
+        }
+
+        if (wy < room.floorY || wy > room.ceilY) return false;
+        if (adx > room.halfX + 1 || adz > room.halfZ + 1) return false;
+
+        // Walls are only needed where the interior is not already open.
+        bool interior = adx <= room.halfX && adz <= room.halfZ;
+        if (!interior) {
+            out.active = true;
+            out.type = ShellBlock(wx, wy, wz);
+            return true;
+        }
+        out.active = true;
+        out.type = BlockType::Air;
+        return true;
+    }
+
+    // One straight corridor segment (3 blocks wide, 4 high, flat slab floor).
+    // `alongX` selects whether the corridor runs along world X or Z.  Both
+    // rooms on either side of a cell boundary call this, so the two halves
+    // meet seamlessly.
+    //
+    // Traversal rules: only walking, climbing and gliding exist, and nothing
+    // can be broken, so a corridor must never be interrupted.  There are no
+    // archways, doors, rubble or other obstacles anywhere in it.
+    bool SampleCorridorSegment(const DungeonRoom& room, bool alongX,
+                               int uMin, int uMax, int lateralCenter,
+                               int wx, int wy, int wz, DungeonSample& out) const {
+        if (wy < room.floorY - 1 || wy > room.ceilY) return false;
+
+        int u = alongX ? wx : wz;
+        int v = alongX ? wz : wx;
+        if (u < uMin || u > uMax) return false;
+
+        int lateral = std::abs(v - lateralCenter);
+        if (lateral > 2) return false;
+
+        out.active = true;
+        if (wy == room.floorY - 1) {
+            uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF100u);
+            out.type = (h & 3u) != 0u ? BlockType::Cobblestone : BlockType::MossyBrick;
+        } else if (lateral <= 1 && wy >= room.floorY && wy <= room.floorY + 3) {
+            out.type = BlockType::Air;
+        } else if (wy == room.floorY + 2 && lateral == 2 && (u % 9 == 0)) {
+            out.type = BlockType::Brazier;
+        } else {
+            // Side walls and the ceiling above the open path.
+            out.type = ShellBlock(wx, wy, wz);
+        }
+        return true;
+    }
+
+    bool SampleCorridor(const DungeonRoom& room, const ColumnContext& ctx,
+                        int wx, int wy, int wz, DungeonSample& out) const {
+        // Corridors run all the way into the room interior (not just to the
+        // wall), guaranteeing an open, level path from every doorway.
+        // East / west.
+        if (const DungeonRoom* east = FindRoom(ctx, room.cellX + 1, room.cellZ)) {
+            if (east->floorY == room.floorY &&
+                SampleCorridorSegment(room, true, room.centerX,
+                                      (room.cellX + 1) * DUNGEON_CELL, room.centerZ,
+                                      wx, wy, wz, out))
+                return true;
+        }
+        if (const DungeonRoom* west = FindRoom(ctx, room.cellX - 1, room.cellZ)) {
+            if (west->floorY == room.floorY &&
+                SampleCorridorSegment(room, true, room.cellX * DUNGEON_CELL,
+                                      room.centerX, room.centerZ,
+                                      wx, wy, wz, out))
+                return true;
+        }
+
+        // South / north.
+        if (const DungeonRoom* south = FindRoom(ctx, room.cellX, room.cellZ + 1)) {
+            if (south->floorY == room.floorY &&
+                SampleCorridorSegment(room, false, room.centerZ,
+                                      (room.cellZ + 1) * DUNGEON_CELL, room.centerX,
+                                      wx, wy, wz, out))
+                return true;
+        }
+        if (const DungeonRoom* north = FindRoom(ctx, room.cellX, room.cellZ - 1)) {
+            if (north->floorY == room.floorY &&
+                SampleCorridorSegment(room, false, room.cellZ * DUNGEON_CELL,
+                                      room.centerZ, room.centerX,
+                                      wx, wy, wz, out))
+                return true;
+        }
+        return false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Final block resolution
+    // -----------------------------------------------------------------------
+    BlockType GetBlockType(int wx, int wy, int wz, const ColumnContext& ctx) const {
+        if (wy <= 0) return BlockType::Stone;   // bedrock
+        if (wy >= 256) return BlockType::Air;
+
+        const TerrainSample& ts = ctx.terrain;
+        int maxY = static_cast<int>(std::clamp(ts.height, 1.0f, 255.0f));
+        int maxWaterY = static_cast<int>(std::clamp(ts.waterHeight, 0.0f, 255.0f));
+
+        if (wy <= maxY) {
+            // Dungeon bricks take precedence so caves cannot erode them away.
+            DungeonSample ds;
+            if (SampleDungeon(wx, wy, wz, ctx, ds)) return ds.type;
+
+            CaveHit hit = ProbeCave(static_cast<float>(wx), static_cast<float>(wy),
+                                    static_cast<float>(wz), ctx.cave,
+                                    ts.height, ts.riverFactor);
+            if (hit == CaveHit::Air) return BlockType::Air;
+
+            BlockType base = SurfaceBlock(wx, wy, wz, ts);
+            if (hit == CaveHit::Crystal) return BlockType::GlowCrystal;
+            return base;
+        }
+
+        if (wy <= maxWaterY) return BlockType::Water;
+        return BlockType::Air;
+    }
+
+    BlockType SurfaceBlock(int, int wy, int, const TerrainSample& ts) const {
+        int maxY = static_cast<int>(std::clamp(ts.height, 1.0f, 255.0f));
+        bool snow = ts.height >= 82.0f;
+        bool wet = ts.riverFactor > 0.10f || ts.height <= SEA_LEVEL + 1.5f;
+        bool steep = ts.slope > 0.85f;
+        int soil = steep ? 1 : 3;
+
+        if (wy == maxY) {
+            if (snow) return BlockType::Snow;
+            if (ts.height < 30.0f) return BlockType::Gravel;
+            if (wet) return steep ? BlockType::Gravel : BlockType::Sand;
+            if (steep || ts.height > 76.0f) return BlockType::Stone;
+            return BlockType::Grass;
+        }
+
+        if (wy >= maxY - soil) {
+            if (snow) return BlockType::Stone;
+            if (wet) return steep ? BlockType::Gravel : BlockType::Sand;
+            if (steep) return BlockType::Stone;
+            return BlockType::Dirt;
+        }
+
+        if (ts.riverFactor > 0.55f && wy > maxY - 6) return BlockType::Gravel;
+        if (wy < 26) return BlockType::DeepStone;
+        return BlockType::Stone;
+    }
+
+    BlockType GetVoxelAt(int wx, int wy, int wz) const {
+        ColumnContext ctx = GetColumnContext(static_cast<float>(wx), static_cast<float>(wz));
+        return GetBlockType(wx, wy, wz, ctx);
+    }
+
+    // Terrain height including surface entrance shafts, so the renderer knows
+    // the player is "underground" while descending a shaft.
+    float GetSurfaceHeight(float wx, float wz, float& outRiverFactor) const {
+        TerrainSample sample = GetTerrainSample(wx, wz);
+        outRiverFactor = sample.riverFactor;
+
+        int gx = FloorDiv(static_cast<int>(std::floor(wx)), DUNGEON_CELL);
+        int gz = FloorDiv(static_cast<int>(std::floor(wz)), DUNGEON_CELL);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                DungeonRoom room;
+                if (!GetRoom(gx + dx, gz + dz, room) || !room.entrance) continue;
+                if (!EntranceShaftAllowed(room, sample)) continue;
+                if (wx >= room.shaftX - 1 && wx <= room.shaftX + 1 &&
+                    wz >= room.shaftZ - 1 && wz <= room.shaftZ + 1) {
+                    return static_cast<float>(room.ceilY) - 1.0f;
+                }
+            }
+        }
+        return sample.height;
     }
 
     float GetTerrainHeight(float wx, float wz, float& outRiverFactor) const {
@@ -192,99 +1016,4 @@ struct WorldNoise {
         outRiverFactor = sample.riverFactor;
         return sample.height;
     }
-
-    // Caves: Minecraft-style 3D noodle caves with natural climbable steps
-    // Rare discrete cave systems with 1 to 2 surface entrance breaches per network
-    bool IsCave(float wx, float wy, float wz, float terrainHeight, float riverFactor = 0.0f) const {
-        if (wy <= 1.0f) return false; // Bedrock protection
-
-        // Never puncture the ground beneath a river channel
-        if (riverFactor > 0.05f && wy >= terrainHeight - 6.0f) {
-            return false;
-        }
-
-        // Depth control: do not allow caves to plunge into an inescapable abyss
-        // Caves stay within climbable range (at most ~16 blocks below local terrain, and well above sea level base)
-        float minCaveY = (std::max)(static_cast<float>(SEA_LEVEL - 6), terrainHeight - 16.0f);
-        if (wy < minCaveY) {
-            return false;
-        }
-
-        // Discrete cave clusters across the world - made much rarer (cluster threshold 0.50f)
-        float cluster = caveMaskNoise.GetNoise(wx, wz);
-        if (cluster < 0.50f) {
-            return false;
-        }
-
-        // 3D Noodle worm tunnel: intersection of two 3D noise fields
-        // Stretched in Y (wy * 1.6f) so tunnels slope gently with natural 1-block steps
-        float c1 = caveNoise1.GetNoise(wx, wy * 1.6f, wz);
-        float c2 = caveNoise2.GetNoise(wx, wy * 1.6f, wz);
-        float tunnelDist = c1 * c1 + c2 * c2;
-
-        constexpr float CAVE_RADIUS_SQ = 0.018f;
-        if (tunnelDist >= CAVE_RADIUS_SQ) {
-            return false;
-        }
-
-        // Subterranean body: always hollow when below the surface
-        if (wy < terrainHeight - 4.0f) {
-            return true;
-        }
-
-        // Surface Entrances:
-        // Controls random entrance points (1 to 2 per cluster) that reach outside to the surface
-        float ent = caveEntranceNoise.GetNoise(wx, wz);
-        if (ent > 0.35f) {
-            // Tunnel naturally breaches out into the open hillside / surface
-            if (wy <= terrainHeight + 1.0f) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    BlockType GetVoxelAt(int wx, int wy, int wz) const {
-        if (wy <= 0) return BlockType::Stone; // Bedrock
-        if (wy >= 256) return BlockType::Air;
-
-        TerrainSample sample = GetTerrainSample(static_cast<float>(wx), static_cast<float>(wz));
-        int maxY = static_cast<int>(std::clamp(sample.height, 1.0f, 255.0f));
-        int maxWaterY = static_cast<int>(std::clamp(sample.waterHeight, 0.0f, 255.0f));
-
-        if (wy <= maxY) {
-            // Check for cave opening or stepped passageway
-            if (IsCave(static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz), sample.height, sample.riverFactor)) {
-                return BlockType::Air;
-            }
-
-            // Surface block types
-            if (wy == maxY) {
-                if (wy >= 74) {
-                    return BlockType::Snow;
-                } else if (wy <= SEA_LEVEL + 1 || sample.riverFactor > 0.15f) {
-                    return BlockType::Sand;
-                }
-                return BlockType::Grass;
-            } else if (wy >= maxY - 3) {
-                if (wy >= 74) {
-                    return BlockType::Stone;
-                } else if (wy <= SEA_LEVEL || sample.riverFactor > 0.15f) {
-                    return BlockType::Sand;
-                }
-                return BlockType::Dirt;
-            } else {
-                return BlockType::Stone;
-            }
-        }
-
-        // Above ground: water in rivers/lakes
-        if (wy <= maxWaterY) {
-            return BlockType::Water;
-        }
-
-        return BlockType::Air;
-    }
 };
-
