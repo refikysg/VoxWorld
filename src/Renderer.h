@@ -7,7 +7,6 @@
 #include <vector>
 #include <cstdint>
 #include <string>
-#include <algorithm>
 
 #include "Camera.h"
 
@@ -76,12 +75,9 @@ public:
     void DrawChunk(const ChunkGPUData& data);
     void DrawClouds();
 
-    // Development helper: read the current back buffer into a 24-bit BMP.
-    // Used by --shot for deterministic screenshots without desktop capture.
-    bool SaveScreenshot(const std::wstring& path);
-
     void SetPointLights(const std::vector<VoxelLight>& lights) { m_pointLights = lights; }
     void SetUnderground(bool underground) { m_underground = underground; }
+<<<<<<< HEAD
     bool IsUnderground() const { return m_underground; }
 
     // Time of day in hours [0,24).  The cycle is deliberately slow so the
@@ -97,6 +93,8 @@ public:
     }
     DirectX::XMFLOAT3 GetCameraPosition() const { return m_cameraPos; }
     DirectX::XMFLOAT3 GetCameraForward() const { return m_cameraForward; }
+=======
+>>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
 
     int GetWidth()  const { return m_width; }
     int GetHeight() const { return m_height; }
@@ -122,12 +120,15 @@ private:
     int m_width  = 0;
     int m_height = 0;
     float m_time = 0.0f;
+<<<<<<< HEAD
     DirectX::XMFLOAT4X4 m_viewProj{};
     DirectX::XMFLOAT3 m_cameraPos{};
     DirectX::XMFLOAT3 m_cameraForward{};
     float m_timeOfDay = 9.0f;      // start mid-morning
     float m_dayLength = 600.0f;    // 10 real minutes per in-game day
     bool  m_vsync = false;         // presentation is uncapped unless requested
+=======
+>>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
 
     ComPtr<ID3D11Device>           m_device;
     ComPtr<ID3D11DeviceContext>    m_context;

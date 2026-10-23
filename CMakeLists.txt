@@ -17,6 +17,7 @@ add_executable(VoxWorld WIN32
 
 target_include_directories(VoxWorld PRIVATE src)
 
+<<<<<<< HEAD
 # QA tools.  They share the game's generator and chunk code so anything
 # measured or audited here matches what the game streams.
 #   WorldAudit  - dungeon / cave / tree walkability audit
@@ -38,6 +39,8 @@ endforeach()
 target_compile_definitions(ChunkBench PRIVATE ${VOX_DEFINES})
 target_compile_definitions(WorldDump PRIVATE ${VOX_DEFINES})
 
+=======
+>>>>>>> parent of be36049 (Veloren-inspired cave biomes, forests, and dungeon overhaul)
 # Link DirectX and Win32 libraries
 target_link_libraries(VoxWorld PRIVATE
     d3d11
