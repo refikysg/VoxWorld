@@ -1,3 +1,4 @@
+
 cbuffer CBPerFrame : register(b0) {
     float4x4 viewProj;
     float4x4 invViewProj;
@@ -63,19 +64,20 @@ float4 main(PSInput input) : SV_TARGET {
         // straight highlight bands across large rivers and lakes.
         float2 q = wp + float2(sin(wp.y * 0.15) * 2.5, cos(wp.x * 0.13) * 2.5);
         float  sky = input.skylight;
+        float  night = saturate(padding2.x);
 
         // Water is shaded from a constant up-facing normal.  The 1-block
         // steps between nearby water columns then blend into the surface
         // instead of catching the sky reflection as bright contour lines.
-        float3 water = input.color * (0.58 + 0.34 * sky);
-        water += skyColor * 0.10;
+        float3 water = input.color * (0.58 + 0.34 * sky) * (1.0 - 0.62 * night);
+        water += skyColor * 0.10 * (1.0 - 0.50 * night);
 
         float shimmer = sin(q.x * 0.90 + q.y * 1.10 + time * 1.2) * 0.5 + 0.5;
-        water += float3(0.012, 0.020, 0.032) * shimmer;
+        water += float3(0.012, 0.020, 0.032) * shimmer * (1.0 - 0.6 * night);
 
         float3 r    = reflect(-sunDir, float3(0.0, 1.0, 0.0));
         float  spec = pow(saturate(dot(r, toEye)), 90.0);
-        water += sunColor * spec * 0.18 * sky;
+        water += sunColor * spec * 0.18 * sky * (1.0 - 0.65 * night);
 
         return float4(Finish(water, input.worldPos), 1.0);
     }
@@ -94,11 +96,11 @@ float4 main(PSInput input) : SV_TARGET {
     if (norm.y > 0.5) {
         faceShade = 1.00;       // sky-facing
     } else if (norm.y < -0.5) {
-        faceShade = 0.36;       // underside
+        faceShade = 0.50;       // underside
     } else if (abs(norm.z) > 0.5) {
-        faceShade = 0.83;       // north / south
+        faceShade = 0.93;       // north / south
     } else {
-        faceShade = 0.68;       // east / west
+        faceShade = 0.88;       // east / west
     }
 
     // A soft hemispheric fill keeps shaded cliffs readable instead of black.
@@ -106,15 +108,16 @@ float4 main(PSInput input) : SV_TARGET {
 
     // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
     // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.160, 0.200, 0.270) * (1.0 - skylightFactor);
+    float3 caveAmbient = float3(0.165, 0.180, 0.205) * (1.0 - skylightFactor);
     // Underground, add a little local stone visibility so dungeon shapes and
-    // brickwork remain readable away from the warm brazier pools.
-    caveAmbient *= (1.0 + padding * 0.8);
+    // brickwork remain readable away from the warm brazier pools.  Neutral
+    // grey rather than blue keeps the stone from reading as underwater.
+    caveAmbient *= (1.0 + padding * 0.85);
 
     // Ambient sky light is hemispheric: do not multiply it by the harsh
     // directional face shade, or every wall facing away from the sun turns
     // black.  Only the direct sun term gets the strong per-face shaping.
-    float ambientFace = lerp(0.78, 1.0, skyExposure);
+    float ambientFace = lerp(0.84, 1.0, skyExposure);
     float3 total = (ambientLit * ambientFace + directSun * faceShade) * input.ao +
                    fill * input.ao + caveAmbient * input.ao;
 

@@ -1,6 +1,18 @@
 # VoxWorld
 
-A minimal, high-performance C++20 infinite voxel terrain engine built with **DirectX 11**, **FastNoiseLite**, and a **multi-threaded chunk streaming pipeline** inspired by *Cube World* and *Minecraft*.
+A minimal, high-performance C++20 infinite voxel terrain engine built with **DirectX 11**, **FastNoiseLite**, and a **multi-threaded chunk streaming pipeline** inspired by *Cube World*, *Minecraft* and *Veloren*.
+
+---
+
+## Highlights
+
+| | |
+|---|---|
+| Terraced forests, flowers and rivers | Glowing mushroom grottoes |
+| ![Forest](docs/forest.png) | ![Cave](docs/cave.png) |
+| Lit dungeon halls and corridors | Sunset and moonlit nights |
+| ![Dungeon room](docs/dungeon-room.png) | ![Sunset](docs/sunset.png) |
+| ![Dungeon corridor](docs/dungeon-corridor.png) | ![Night](docs/night.png) |
 
 ---
 
@@ -8,9 +20,10 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with **Dir
 
 - **Infinite Procedural World:** Chunk-based architecture (16 x 256 x 16 voxels) streamed around the player, with deterministic generation so chunks agree perfectly at their seams.
 - **Cube World Style Landscape:**
-  - Broad, rolling grassy plains and wide valleys.
-  - Softly stepped plateaus, rounded ridges, and snow-capped mountains.
-  - Per-face surface materials: grass tops, earthy sides, exposed stone on steep slopes, snowy caps with rocky flanks.
+  - Flat two-block plateaus separated by crisp, grassy-lipped risers, so the terrain reads as deliberate terraces instead of a noisy heightfield.
+  - Broad, rolling plains, wide river valleys, rounded ridges and snow-capped mountains.
+  - Per-face surface materials: grass tops and lips, earthy undersides, exposed stone on steep slopes, snowy caps with rocky flanks.
+  - **Overworld forests:** deterministic broadleaf and pine trees, plus sparse wildflowers. Tree crowns never cross their 12x12 cell, so generation stays seamless and cheap.
 - **Landscape-Adaptive Rivers:**
   - Long, winding river networks carved from a warped zero-contour noise field.
   - Water surfaces are derived from the nearest **centreline** terrain height, so each cross-section is level and connected instead of stepping between per-column heights.
@@ -18,26 +31,34 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with **Dir
     - wide, lazy rivers and lake-like bays on flat ground;
     - narrow, deep, rocky streams in steep terrain;
     - smaller alpine channels in the highlands.
-  - Gentle U-shaped beds, floodplains, sandy shores and gravelly riverbeds.
-- **Deep Cave Networks:**
+  - Gentle U-shaped beds, floodplains, sandy shores and gravelly riverbeds. The final heightfield is snapped to terraces, so banks read as clean steps rather than scattered shards.
+- **Veloren-Inspired Cave Biomes:**
   - Multi-level 3D "noodle" tunnels with varying radius, bulbous cheese caverns, and natural surface entrances.
-  - Rare glowing crystal seams embedded in cave walls light up the dark.
-  - Caves extend far deeper than the surface and connect down toward the dungeon layer.
+  - Four underground ecologies selected by depth and a broad biome field:
+    - **Mossy grottoes** with green moss carpets, hanging crystals and shallow puddles;
+    - **Mushroom forests** with clusters of glowing two-tier mushrooms in teal, azure, violet and acid green;
+    - **Crystal vaults** with floor crystal pockets and crystals growing down from the ceiling;
+    - **Ember depths** with ember-lit lava pools and deepstone.
+  - Sparse stalactites, glowing crystal seams and colour-matched cave lighting make each biome readable at a glance.
+  - Cave props are kept well below the surface so they can never appear as debris on the grass.
 - **Procedural Brick Dungeons:**
-  - A deterministic 44-block dungeon lattice with grouped districts, so neighbouring rooms share floor levels.
-  - Brick and mossy-brick rooms with worn cobblestone floors, corner pillars, ceiling beams, floor rubble, wall sconces, central crystal daises, and occasional lava pools.
-  - Two-sided corridors connect rooms in all four cardinal directions.
+  - A deterministic 44-block dungeon lattice with grouped districts sharing floor depths.
+  - Four room archetypes inspired by Veloren's site plots: **pillared hall**, **crystal vault**, **ember chamber** (corner lava pool) and **overgrown room** (moss, mushrooms and damp stone).
+  - Warm stone masonry with contrasting lower courses, hanging ceiling lanterns, wall sconces, corner pillars, ceiling beams and patterned floors.
+  - **L-shaped corridors** with a shared connector at each cell boundary, so rooms connect even when their centres are offset. Corridors are 4 blocks high with a 3-wide lane.
+  - Doorways are carved through the room shell after the shell is built, so every junction is actually open.
   - Vertical stair shafts (3x3 helical steps in exact 1-block steps) connect rooms to the deep cave layer, with an open hole through the room floor slab.
-  - There is no block breaking or placing: every dungeon path is designed to be traversed by walking only (no jumping required), and surface entrance shafts reach all the way to the top so players can walk in and out.
-  - Every 2x2 district with at least one room designates one room for a surface entrance shaft, including lower-level rooms, so deep dungeons remain reachable. Entrances have brick rims, sconces, and spiral steps.
-  - Inset glowing braziers and crystal cubes are rendered as small fixtures instead of full glowing blocks.
+  - There is no block breaking or placing: every dungeon path is designed for walking only (no jumping required), and surface entrance shafts are open from the surface down to the room.
+  - Every 2x2 district with at least one room designates one room for a surface entrance shaft, including lower-level rooms. Entrances have brick rims and sconces; coastal shafts are skipped to avoid flooding.
+  - Inset glowing braziers, crystals and mushrooms are rendered as small fixtures instead of full glowing blocks.
 - **Rich Lighting:**
-  - Fullscreen procedural sky with a gradient dome, sun disc, atmospheric glow, and ACES tone mapping.
-  - Directional sunlight, hemispheric sky ambient, per-face directional shaping, and stronger voxel ambient occlusion.
-  - Minecraft-style skylight attenuation deepens caves; a cool cave ambient keeps shadow detail readable.
-  - Up to 20 dynamic point lights gathered from nearby braziers, crystals and lava, plus a player torch that automatically brightens underground.
+  - Fullscreen procedural sky with a gradient dome, sun disc, atmospheric glow, drifting procedural clouds, stars and a moon, all ACES tone mapped.
+  - A slow **day/night cycle** (10 real minutes per day) drives sun/moon direction, sunrise/sunset colour, ambient strength, fog colour and night-time torch strength.
+  - Directional sunlight, hemispheric sky ambient, per-face shaping, softened voxel ambient occlusion and a grassy-lip treatment on terrace sides.
+  - Skylight attenuation deepens caves; a neutral cave ambient keeps stone readable.
+  - Up to 20 dynamic point lights gathered from nearby braziers, crystals, mushrooms, lava and the player torch.
   - Warm, short-range underground fog for dungeon/cave depth; long aerial-perspective fog outdoors.
-  - Stable water shading with a soft animated shimmer and sun glint, so the stepped voxel water columns still read as one smooth surface.
+  - Stable water shading with animated shimmer, sun/moon glint, and night-time darkening.
 - **High-Performance Multi-Threading:**
   - Background terrain generation and CPU face culling on worker threads (`std::jthread`).
   - Thread-safe completed mesh queue.
@@ -66,12 +87,38 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with **Dir
 For screenshots and world inspection the camera can be placed from the command line:
 
 ```powershell
-.\build\Release\VoxWorld.exe --pos=0,68,4 --look=180,32
+.\build\Release\VoxWorld.exe --pos=0,68,4 --look=180,32 --time=10
 ```
 
 `--pos` is `x,y,z` in world coordinates; `--look` is `yaw,pitch` in degrees
-(positive pitch looks down). Without arguments the game starts above the
-spawn river valley.
+(positive pitch looks down); `--time` sets the starting hour (0-24).
+
+Additional QA helpers:
+
+| Flag | Effect |
+|------|--------|
+| `--freeze` | Ignore movement input so the camera stays at `--pos` |
+| `--shot=file.bmp` | Save the rendered frame to a BMP and exit |
+| `--shotframes=320` | Number of frames to render before saving (default 500) |
+
+Example deterministic screenshot:
+
+```powershell
+.\build\Release\VoxWorld.exe --pos=30,39.5,-75 --look=270,-5 --time=12 --shot=cave.bmp
+```
+
+### World audit tool
+
+`WorldAudit.exe` is a headless QA build that samples the same deterministic
+generator as the game:
+
+```powershell
+cmake --build build --config Release --target WorldAudit
+.\build\Release\WorldAudit.exe
+```
+
+It reports dungeon entrance shafts, room archetypes, corridor/doorway
+clearance, cave-biome populations, and coordinates for manual inspection.
 
 ---
 
@@ -85,9 +132,11 @@ VoxWorld/
 |-- .gitignore                  # Git ignore rules
 |-- shaders/
 |   |-- VertexShader.hlsl       # Terrain vertex shader (pos, normal, color, AO, skylight, material)
-|   |-- PixelShader.hlsl        # Terrain pixel shader (sun, sky, AO, point lights, water, fog)
+|   |-- PixelShader.hlsl        # Terrain pixel shader (sun/moon, sky, AO, point lights, water, fog)
 |   |-- SkyVertexShader.hlsl    # Fullscreen sky triangle vertex shader
-|   `-- SkyPixelShader.hlsl     # Procedural sky gradient, sun disc and glow
+|   `-- SkyPixelShader.hlsl     # Sky gradient, sun/moon, clouds and stars
+|-- tools/
+|   `-- WorldAudit.cpp          # Headless generator audit (entrances, walkability, cave biomes)
 `-- src/
     |-- Main.cpp                # Win32 entry point, raw input, main game loop
     |-- Renderer.h / .cpp       # DirectX 11 device, sky pass, shaders, constants, lights
@@ -105,10 +154,13 @@ VoxWorld/
 
 - **River surface:** the warped river field's gradient is used to estimate the nearest centreline point. The terrain height there becomes the local water level, and the channel is carved relative to that level. This is what prevents the old "staircase" river and floating water walls.
 - **River width/depth:** local relief is measured from the smooth (un-terraced) landscape. Flat ground widens the channel and floodplain; steep ground narrows it into a rocky gorge; high altitude reduces it to an alpine stream.
-- **Dungeon layout:** each 44x44 cell has a 62% chance of a room. Cells are grouped into 2x2 districts that share a floor depth, so corridors line up. Rooms are only sealed if there is at least a few blocks of rock above them; otherwise they are skipped locally to avoid breaking the surface.
-- **Dungeon access:** every room has a helical stair shaft down to the deep caves. Each 2x2 district also picks one existing room for a lined surface entrance shaft (lower levels included), complete with a brick/cobble rim, and the central 3x3 column is open from the surface down to the room, so every dungeon can be walked into and out of. Only underwater or river-adjacent columns are skipped to avoid flooding.
+- **Dungeon layout:** each 44x44 cell has a 62% chance of a room. Cells are grouped into 2x2 districts that share a floor depth. Rooms are only sealed if there is enough rock above them; otherwise they are skipped locally to avoid breaking the surface.
+- **Dungeon corridors:** each room carves a straight run from its wall to the cell boundary, plus a shared connector at that boundary. The connector spans the offset between the two rooms' centre lines, forming an L-shaped path. Corridors are resolved after room shells, so a neighbouring room's corridor can cut a real doorway through a wall.
+- **Dungeon access:** every room has a helical stair shaft down to the deep caves. Each 2x2 district also picks one existing room for a lined surface entrance shaft (lower levels included), complete with a brick/cobble rim, and the central 3x3 column is open from the surface down to the room. Coastal shafts are skipped to avoid flooding.
+- **Cave biomes:** `caveBiomeNoise` selects the ecology while depth gates it. Mossy grottoes sit near the surface, mushroom forests in the middle, crystal vaults deeper and ember chambers at the bottom. Props are only placed on actual cave-floor cells (a solid block below) and never within eight blocks of the surface.
 - **Cave access:** cave tunnels may breach the surface wherever they come close to it and the entrance-noise field is positive. This is localized to noise peaks so it creates cave mouths instead of open-pit chasms.
-- **Caves + dungeons:** dungeon bricks are resolved before cave carving, so caves cannot erode dungeon walls. The two systems meet at doorway-like tunnel intersections.
+- **Caves + dungeons:** dungeon bricks are resolved before cave carving, so caves cannot erode dungeon walls. Corridor lanes are resolved before shells, so doorways and junctions stay open.
+- **Terracing:** `terraced` snaps the landscape to flat two-block plateaus, and the final height is snapped again after river carving. The second snap is what removes isolated one-block risers on river banks.
 
 ---
 

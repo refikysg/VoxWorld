@@ -8,6 +8,7 @@
 #include <Windows.h>
 #include <hidusage.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <sstream>
@@ -22,6 +23,7 @@ static Renderer*     g_renderer     = nullptr;
 static WorldManager* g_worldManager = nullptr;
 static bool          g_running      = true;
 static bool          g_focused      = true;
+static bool          g_freezeCamera = false;
 
 static constexpr int WINDOW_WIDTH  = 1600;
 static constexpr int WINDOW_HEIGHT = 900;
@@ -130,7 +132,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_camera = &camera;
 
     // Optional development spawn override:
-    //   VoxWorld.exe --pos=x,y,z --look=yawDegrees,pitchDegrees
+    //   VoxWorld.exe --pos=x,y,z --look=yawDegrees,pitchDegrees --time=hours
+    //   VoxWorld.exe --shot=file.bmp --shotframes=500 --freeze
+    float startHour = 9.0f;
+    std::wstring shotPath;
+    int shotFrame = 500;
     if (lpCmdLine) {
         if (const wchar_t* posArg = wcsstr(lpCmdLine, L"--pos=")) {
             float x, y, z;
@@ -143,6 +149,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
                 camera.SetOrientation(DirectX::XMConvertToRadians(yawDeg),
                                       DirectX::XMConvertToRadians(pitchDeg));
         }
+        if (const wchar_t* timeArg = wcsstr(lpCmdLine, L"--time=")) {
+            float hour;
+            if (swscanf_s(timeArg + 7, L"%f", &hour) == 1)
+                startHour = hour;
+        }
+        if (const wchar_t* shotArg = wcsstr(lpCmdLine, L"--shot=")) {
+            const wchar_t* p = shotArg + 7;
+            while (*p && *p != L' ') {
+                shotPath.push_back(*p);
+                ++p;
+            }
+        }
+        if (const wchar_t* framesArg = wcsstr(lpCmdLine, L"--shotframes=")) {
+            int frames = 0;
+            if (swscanf_s(framesArg + 13, L"%d", &frames) == 1 && frames > 0)
+                shotFrame = frames;
+        }
+        // Screenshot/QA mode: keep the camera exactly where --pos put it even
+        // if a movement key is held or input focus changes.
+        if (wcsstr(lpCmdLine, L"--freeze") || !shotPath.empty()) g_freezeCamera = true;
     }
 
     Renderer renderer;
@@ -154,6 +180,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
     WorldManager worldManager(renderer, 14);
     g_worldManager = &worldManager;
+    renderer.SetTimeOfDay(startHour);
 
     // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
     // This makes newly loading chunks completely invisible as they pop into existence
@@ -163,6 +190,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     auto lastTime = std::chrono::high_resolution_clock::now();
     float fpsTimer = 0.0f;
     int   frameCount = 0;
+    int   totalFrames = 0;
+    bool  shotAttempted = false;
+    bool  shotSaved = false;
 
     // Main loop
     MSG msg{};
@@ -193,22 +223,42 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         }
 
         // Update
-        camera.Update(dt);
+        if (!g_freezeCamera) camera.Update(dt);
         worldManager.Update(camera);
 
         // Render
         renderer.BeginFrame(camera, dt);
         worldManager.Render(renderer);
+
+        ++totalFrames;
+        if (!shotPath.empty() && !shotAttempted &&
+            totalFrames >= shotFrame &&
+            worldManager.GetPendingCount() == 0 &&
+            worldManager.GetLoadedChunkCount() > 400) {
+            shotAttempted = true;
+            shotSaved = renderer.SaveScreenshot(shotPath);
+        }
+
         renderer.EndFrame();
+
+        if (shotAttempted) {
+            g_running = false;
+            break;
+        }
 
         // FPS counter
         frameCount++;
         fpsTimer += dt;
         if (fpsTimer >= 1.0f) {
+            DirectX::XMFLOAT3 p = camera.GetPosition();
             std::wstringstream ss;
             ss << L"VoxWorld | FPS: " << frameCount
                << L" | Chunks: " << worldManager.GetLoadedChunkCount()
-               << L" | Pending: " << worldManager.GetPendingCount();
+               << L" | Pending: " << worldManager.GetPendingCount()
+               << L" | XYZ: " << static_cast<int>(std::floor(p.x)) << L","
+               << static_cast<int>(std::floor(p.y)) << L","
+               << static_cast<int>(std::floor(p.z))
+               << L" | U:" << (renderer.IsUnderground() ? 1 : 0);
             SetWindowText(hwnd, ss.str().c_str());
             frameCount = 0;
             fpsTimer -= 1.0f;
@@ -224,5 +274,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     ClipCursor(nullptr);
     ShowCursor(TRUE);
 
+    if (!shotPath.empty() && !shotSaved)
+        return 2;
     return 0;
 }

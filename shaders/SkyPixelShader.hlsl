@@ -1,3 +1,4 @@
+
 cbuffer CBPerFrame : register(b0) {
     float4x4 viewProj;
     float4x4 invViewProj;
@@ -33,15 +34,56 @@ float4 main(VSOut input) : SV_TARGET {
     float3 dir = normalize(world.xyz - cameraPos);
 
     float up = saturate(dir.y);
-    float3 zenith  = float3(0.14, 0.35, 0.70);
-    float3 horizon = float3(0.62, 0.78, 0.92);
+    // The whole palette is driven from the CPU: zenith and horizon shift from
+    // noon blue through sunset copper to a deep moonlit navy.
+    float3 zenith  = skyColor * 0.50;
+    float3 horizon = skyColor * 1.22 + sunColor * 0.20;
     float3 col = lerp(zenith, horizon, pow(1.0 - up, 3.0));
-    col = lerp(col, horizon * 0.94, saturate(-dir.y * 4.0));
+    col = lerp(col, horizon * 0.92, saturate(-dir.y * 4.0));
 
     float sunDot = saturate(dot(dir, sunDir));
     col += sunColor * pow(sunDot, 900.0) * 3.2;  // sun disc
     col += sunColor * pow(sunDot, 18.0) * 0.22;  // tight glow
     col += sunColor * pow(sunDot, 4.0)  * 0.05;  // atmospheric haze
+
+    // ---- Night sky -------------------------------------------------------
+    // At night sunDir/sunColor are the moon (see BeginFrame), so the main disc
+    // above already draws it.  Only the stars are added here.
+    float night = saturate(padding2.x);
+
+    // Sparse, gently twinkling stars.  The grid hash keeps them stable as the
+    // camera turns, and the horizon fade stops them from swimming in fog.
+    float3 starCell = floor(dir * 260.0);
+    float starHash = frac(sin(dot(starCell, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+    float star = smoothstep(0.9974, 0.9994, starHash) * night * saturate(dir.y * 3.0);
+    float twinkle = 0.78 + 0.22 * sin(time * 3.0 + starHash * 60.0);
+    // Stars fade behind cloud cover.
+    float3 cloudCol = float3(0.0, 0.0, 0.0);
+    float cloud = 0.0;
+    if (dir.y > 0.01) {
+        float2 cp = dir.xz / max(dir.y, 0.06);
+        cp = cp * 1.35 + float2(time * 0.004, time * 0.002);
+        float n = 0.0;
+        float amp = 0.55;
+        for (int o = 0; o < 4; ++o) {
+            float2 ii = floor(cp);
+            float2 ff = frac(cp);
+            ff = ff * ff * (3.0 - 2.0 * ff);
+            float a = frac(sin(dot(ii, float2(127.1, 311.7))) * 43758.5453);
+            float b = frac(sin(dot(ii + float2(1,0), float2(127.1, 311.7))) * 43758.5453);
+            float c = frac(sin(dot(ii + float2(0,1), float2(127.1, 311.7))) * 43758.5453);
+            float d = frac(sin(dot(ii + float2(1,1), float2(127.1, 311.7))) * 43758.5453);
+            n += amp * lerp(lerp(a, b, ff.x), lerp(c, d, ff.x), ff.y);
+            cp *= 2.03;
+            amp *= 0.5;
+        }
+        cloud = smoothstep(0.52, 0.78, n) * smoothstep(0.015, 0.18, dir.y);
+        float3 litCloud = lerp(float3(0.74, 0.79, 0.88), sunColor, 0.30);
+        litCloud *= (1.0 - night * 0.82);
+        cloudCol = litCloud;
+    }
+    col = lerp(col, cloudCol, cloud * 0.72);
+    col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95 * (1.0 - cloud);
 
     return float4(ACESFilm(col * 0.95), 1.0);
 }

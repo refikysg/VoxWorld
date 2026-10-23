@@ -17,6 +17,12 @@ add_executable(VoxWorld WIN32
 
 target_include_directories(VoxWorld PRIVATE src)
 
+# Small headless world probe used for QA: validates dungeon shafts and reports
+# cave-biome coordinates.  It shares the exact same generator as the game.
+add_executable(WorldAudit tools/WorldAudit.cpp)
+target_include_directories(WorldAudit PRIVATE src)
+set_target_properties(WorldAudit PROPERTIES WIN32_EXECUTABLE FALSE)
+
 # Link DirectX and Win32 libraries
 target_link_libraries(VoxWorld PRIVATE
     d3d11

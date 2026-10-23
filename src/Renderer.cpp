@@ -2,7 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
+#include <vector>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -113,19 +116,20 @@ float4 main(PSInput input) : SV_TARGET {
         // straight highlight bands across large rivers and lakes.
         float2 q = wp + float2(sin(wp.y * 0.15) * 2.5, cos(wp.x * 0.13) * 2.5);
         float  sky = input.skylight;
+        float  night = saturate(padding2.x);
 
         // Water is shaded from a constant up-facing normal.  The 1-block
         // steps between nearby water columns then blend into the surface
         // instead of catching the sky reflection as bright contour lines.
-        float3 water = input.color * (0.58 + 0.34 * sky);
-        water += skyColor * 0.10;
+        float3 water = input.color * (0.58 + 0.34 * sky) * (1.0 - 0.62 * night);
+        water += skyColor * 0.10 * (1.0 - 0.50 * night);
 
         float shimmer = sin(q.x * 0.90 + q.y * 1.10 + time * 1.2) * 0.5 + 0.5;
-        water += float3(0.012, 0.020, 0.032) * shimmer;
+        water += float3(0.012, 0.020, 0.032) * shimmer * (1.0 - 0.6 * night);
 
         float3 r    = reflect(-sunDir, float3(0.0, 1.0, 0.0));
         float  spec = pow(saturate(dot(r, toEye)), 90.0);
-        water += sunColor * spec * 0.18 * sky;
+        water += sunColor * spec * 0.18 * sky * (1.0 - 0.65 * night);
 
         return float4(Finish(water, input.worldPos), 1.0);
     }
@@ -144,11 +148,11 @@ float4 main(PSInput input) : SV_TARGET {
     if (norm.y > 0.5) {
         faceShade = 1.00;       // sky-facing
     } else if (norm.y < -0.5) {
-        faceShade = 0.36;       // underside
+        faceShade = 0.50;       // underside
     } else if (abs(norm.z) > 0.5) {
-        faceShade = 0.83;       // north / south
+        faceShade = 0.93;       // north / south
     } else {
-        faceShade = 0.68;       // east / west
+        faceShade = 0.88;       // east / west
     }
 
     // A soft hemispheric fill keeps shaded cliffs readable instead of black.
@@ -156,15 +160,16 @@ float4 main(PSInput input) : SV_TARGET {
 
     // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
     // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.160, 0.200, 0.270) * (1.0 - skylightFactor);
+    float3 caveAmbient = float3(0.165, 0.180, 0.205) * (1.0 - skylightFactor);
     // Underground, add a little local stone visibility so dungeon shapes and
-    // brickwork remain readable away from the warm brazier pools.
-    caveAmbient *= (1.0 + padding * 0.8);
+    // brickwork remain readable away from the warm brazier pools.  Neutral
+    // grey rather than blue keeps the stone from reading as underwater.
+    caveAmbient *= (1.0 + padding * 0.85);
 
     // Ambient sky light is hemispheric: do not multiply it by the harsh
     // directional face shade, or every wall facing away from the sun turns
     // black.  Only the direct sun term gets the strong per-face shaping.
-    float ambientFace = lerp(0.78, 1.0, skyExposure);
+    float ambientFace = lerp(0.84, 1.0, skyExposure);
     float3 total = (ambientLit * ambientFace + directSun * faceShade) * input.ao +
                    fill * input.ao + caveAmbient * input.ao;
 
@@ -238,15 +243,56 @@ float4 main(VSOut input) : SV_TARGET {
     float3 dir = normalize(world.xyz - cameraPos);
 
     float up = saturate(dir.y);
-    float3 zenith  = float3(0.14, 0.35, 0.70);
-    float3 horizon = float3(0.62, 0.78, 0.92);
+    // The whole palette is driven from the CPU: zenith and horizon shift from
+    // noon blue through sunset copper to a deep moonlit navy.
+    float3 zenith  = skyColor * 0.50;
+    float3 horizon = skyColor * 1.22 + sunColor * 0.20;
     float3 col = lerp(zenith, horizon, pow(1.0 - up, 3.0));
-    col = lerp(col, horizon * 0.94, saturate(-dir.y * 4.0));
+    col = lerp(col, horizon * 0.92, saturate(-dir.y * 4.0));
 
     float sunDot = saturate(dot(dir, sunDir));
     col += sunColor * pow(sunDot, 900.0) * 3.2;  // sun disc
     col += sunColor * pow(sunDot, 18.0) * 0.22;  // tight glow
     col += sunColor * pow(sunDot, 4.0)  * 0.05;  // atmospheric haze
+
+    // ---- Night sky -------------------------------------------------------
+    // At night sunDir/sunColor are the moon (see BeginFrame), so the main disc
+    // above already draws it.  Only the stars are added here.
+    float night = saturate(padding2.x);
+
+    // Sparse, gently twinkling stars.  The grid hash keeps them stable as the
+    // camera turns, and the horizon fade stops them from swimming in fog.
+    float3 starCell = floor(dir * 260.0);
+    float starHash = frac(sin(dot(starCell, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+    float star = smoothstep(0.9974, 0.9994, starHash) * night * saturate(dir.y * 3.0);
+    float twinkle = 0.78 + 0.22 * sin(time * 3.0 + starHash * 60.0);
+    // Stars fade behind cloud cover.
+    float3 cloudCol = float3(0.0, 0.0, 0.0);
+    float cloud = 0.0;
+    if (dir.y > 0.01) {
+        float2 cp = dir.xz / max(dir.y, 0.06);
+        cp = cp * 1.35 + float2(time * 0.004, time * 0.002);
+        float n = 0.0;
+        float amp = 0.55;
+        for (int o = 0; o < 4; ++o) {
+            float2 ii = floor(cp);
+            float2 ff = frac(cp);
+            ff = ff * ff * (3.0 - 2.0 * ff);
+            float a = frac(sin(dot(ii, float2(127.1, 311.7))) * 43758.5453);
+            float b = frac(sin(dot(ii + float2(1,0), float2(127.1, 311.7))) * 43758.5453);
+            float c = frac(sin(dot(ii + float2(0,1), float2(127.1, 311.7))) * 43758.5453);
+            float d = frac(sin(dot(ii + float2(1,1), float2(127.1, 311.7))) * 43758.5453);
+            n += amp * lerp(lerp(a, b, ff.x), lerp(c, d, ff.x), ff.y);
+            cp *= 2.03;
+            amp *= 0.5;
+        }
+        cloud = smoothstep(0.52, 0.78, n) * smoothstep(0.015, 0.18, dir.y);
+        float3 litCloud = lerp(float3(0.74, 0.79, 0.88), sunColor, 0.30);
+        litCloud *= (1.0 - night * 0.82);
+        cloudCol = litCloud;
+    }
+    col = lerp(col, cloudCol, cloud * 0.72);
+    col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95 * (1.0 - cloud);
 
     return float4(ACESFilm(col * 0.95), 1.0);
 }
@@ -470,13 +516,15 @@ void Renderer::DrawSky() {
     m_context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
 }
 
+void Renderer::SetTimeOfDay(float hours) {
+    m_timeOfDay = hours - std::floor(hours / 24.0f) * 24.0f;
+}
+
 void Renderer::BeginFrame(const Camera& camera, float dt) {
     m_time += dt;
     if (m_time > 10000.0f) m_time -= 10000.0f;
-
-    float clearColor[4] = {m_fogColor.x, m_fogColor.y, m_fogColor.z, m_fogColor.w};
-    m_context->ClearRenderTargetView(m_rtv.Get(), clearColor);
-    m_context->ClearDepthStencilView(m_dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+    m_timeOfDay += dt * (24.0f / m_dayLength);
+    if (m_timeOfDay >= 24.0f) m_timeOfDay -= 24.0f;
 
     float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
     XMMATRIX view = camera.GetViewMatrix();
@@ -489,9 +537,65 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     XMFLOAT3 right   = camera.GetRightVector();
     XMFLOAT3 up      = camera.GetUpVector();
 
-    // Sun low in the sky, slightly ahead and to the right of the spawn view.
-    XMFLOAT3 sunDir = {0.44f, 0.72f, 0.38f};
+    // ---- Time of day -----------------------------------------------------
+    // Sun path: rises in the east at 06:00, peaks at noon and sets at 18:00.
+    // A full cycle is 10 real minutes by default so the demo world lives.
+    auto smooth = [](float a, float b, float x) {
+        float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    auto mix3 = [](XMFLOAT3 a, XMFLOAT3 b, float t) {
+        return XMFLOAT3{a.x + (b.x - a.x) * t,
+                        a.y + (b.y - a.y) * t,
+                        a.z + (b.z - a.z) * t};
+    };
+    auto scale3 = [](XMFLOAT3 a, float s) {
+        return XMFLOAT3{a.x * s, a.y * s, a.z * s};
+    };
+
+    const float sunAngle = (m_timeOfDay - 6.0f) * 3.14159265f / 12.0f;
+    const float elevation = std::sin(sunAngle);
+    const float day   = smooth(-0.10f, 0.15f, elevation);
+    const float night = 1.0f - day;
+    const float twilight = std::exp(-elevation * elevation * 18.0f) *
+                           smooth(-0.50f, 0.20f, elevation);
+
+    XMFLOAT3 sunDir = {std::cos(sunAngle) * 0.62f, elevation, 0.34f};
     XMStoreFloat3(&sunDir, XMVector3Normalize(XMLoadFloat3(&sunDir)));
+
+    XMFLOAT3 noonSun = {1.28f, 1.06f, 0.82f};
+    XMFLOAT3 duskSun = {1.50f, 0.58f, 0.24f};
+    XMFLOAT3 sunColor = scale3(mix3(duskSun, noonSun, smooth(0.02f, 0.40f, elevation)), day);
+
+    // At night the moon becomes the key light: the same direction/colour
+    // slots are reused, flipped to the opposite side of the sky, with a cool
+    // moonlight tint.  This gives nights readable silhouettes and a moon disc
+    // instead of a black screen that only the torch can light.
+    bool useMoon = night > 0.6f;
+    XMFLOAT3 moonColor = {0.62f, 0.74f, 1.00f};
+    XMFLOAT3 lightDir = useMoon ? XMFLOAT3{-sunDir.x, -sunDir.y, -sunDir.z} : sunDir;
+    if (useMoon)
+        sunColor = scale3(moonColor, 0.34f);
+
+    XMFLOAT3 daySky   = {0.34f, 0.52f, 0.84f};
+    XMFLOAT3 nightSky = {0.12f, 0.16f, 0.28f};
+    XMFLOAT3 duskSky  = {0.66f, 0.36f, 0.28f};
+    XMFLOAT3 skyColor = mix3(nightSky, daySky, day);
+    skyColor = mix3(skyColor, duskSky, twilight * 0.85f);
+
+    XMFLOAT3 dayGround   = {0.22f, 0.20f, 0.17f};
+    XMFLOAT3 nightGround = {0.075f, 0.085f, 0.13f};
+    XMFLOAT3 groundColor = mix3(nightGround, dayGround, day);
+
+    XMFLOAT3 dayFog   = {m_fogColor.x, m_fogColor.y, m_fogColor.z};
+    XMFLOAT3 nightFog = {0.045f, 0.060f, 0.115f};
+    XMFLOAT3 duskFog  = {0.62f, 0.38f, 0.32f};
+    XMFLOAT3 fogColor = mix3(nightFog, dayFog, day);
+    fogColor = mix3(fogColor, duskFog, twilight * 0.70f);
+
+    float clearColor[4] = {fogColor.x, fogColor.y, fogColor.z, 1.0f};
+    m_context->ClearRenderTargetView(m_rtv.Get(), clearColor);
+    m_context->ClearDepthStencilView(m_dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 
     // Player-held torch (soft, local fill).  World lights are appended below.
     XMFLOAT3 torchPos = {
@@ -505,12 +609,13 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.invViewProj  = XMMatrixTranspose(invViewProj);
     cb.cameraPos    = camPos;
     cb.time         = m_time;
-    cb.sunDir       = sunDir;
-    cb.sunColor     = XMFLOAT3(1.28f, 1.06f, 0.82f);
-    cb.skyColor     = XMFLOAT3(0.34f, 0.52f, 0.84f);
-    cb.ambientStrength = 0.90f;
-    cb.groundColor  = XMFLOAT3(0.22f, 0.20f, 0.17f);
+    cb.sunDir       = lightDir;
+    cb.sunColor     = sunColor;
+    cb.skyColor     = skyColor;
+    cb.ambientStrength = 0.50f + 0.40f * day + 0.25f * twilight;
+    cb.groundColor  = groundColor;
     cb.padding      = m_underground ? 1.0f : 0.0f; // underground flag for fog
+    cb.padding2     = XMFLOAT3(night, m_timeOfDay, twilight);
 
     if (m_underground) {
         // Close, cold fog gives long cave corridors and dungeon halls depth
@@ -521,14 +626,15 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     } else {
         cb.fogStart = m_fogStart;
         cb.fogEnd   = m_fogEnd;
-        cb.fogColor = m_fogColor;
+        cb.fogColor = XMFLOAT4(fogColor.x, fogColor.y, fogColor.z, 1.0f);
     }
 
     // In the open the handheld light is a subtle warm fill; underground it
-    // becomes the player's main light source.  Without this boost, the new
-    // deep cave networks would be almost unreadable.
-    float torchRadius    = m_underground ? 15.0f : 12.0f;
-    float torchIntensity = m_underground ? 0.80f : 0.55f;
+    // becomes the player's main light source.  Without this boost, the deep
+    // cave networks would be almost unreadable.  It also picks up a little
+    // strength after sunset.
+    float torchRadius    = m_underground ? 20.0f : 12.0f;
+    float torchIntensity = m_underground ? 1.55f : 0.55f + night * 0.20f;
 
     int lightCount = 0;
     cb.lightPos[lightCount]   = XMFLOAT4(torchPos.x, torchPos.y, torchPos.z, torchRadius);
@@ -614,4 +720,96 @@ void Renderer::Resize(int width, int height) {
 
     m_swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
     CreateRenderTargetAndDepth();
+}
+
+bool Renderer::SaveScreenshot(const std::wstring& path) {
+    if (!m_swapChain || !m_context) return false;
+
+    ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(m_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer))))
+        return false;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    backBuffer->GetDesc(&desc);
+
+    D3D11_TEXTURE2D_DESC stagingDesc = desc;
+    stagingDesc.Usage          = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags      = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    stagingDesc.MiscFlags      = 0;
+
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(m_device->CreateTexture2D(&stagingDesc, nullptr, &staging)))
+        return false;
+
+    m_context->CopyResource(staging.Get(), backBuffer.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return false;
+
+    const uint32_t width  = desc.Width;
+    const uint32_t height = desc.Height;
+    const uint32_t rowSize = (width * 3u + 3u) & ~3u;
+    const uint32_t imageSize = rowSize * height;
+
+#pragma pack(push, 1)
+    struct BmpFileHeader {
+        uint16_t type;
+        uint32_t size;
+        uint16_t reserved1;
+        uint16_t reserved2;
+        uint32_t offBits;
+    };
+    struct BmpInfoHeader {
+        uint32_t size;
+        int32_t  width;
+        int32_t  height;
+        uint16_t planes;
+        uint16_t bitCount;
+        uint32_t compression;
+        uint32_t sizeImage;
+        int32_t  xPelsPerMeter;
+        int32_t  yPelsPerMeter;
+        uint32_t clrUsed;
+        uint32_t clrImportant;
+    };
+#pragma pack(pop)
+
+    BmpFileHeader fileHeader{};
+    fileHeader.type    = 0x4D42;
+    fileHeader.offBits = sizeof(BmpFileHeader) + sizeof(BmpInfoHeader);
+    fileHeader.size    = fileHeader.offBits + imageSize;
+
+    BmpInfoHeader infoHeader{};
+    infoHeader.size        = sizeof(BmpInfoHeader);
+    infoHeader.width       = static_cast<int32_t>(width);
+    infoHeader.height      = static_cast<int32_t>(height);
+    infoHeader.planes      = 1;
+    infoHeader.bitCount    = 24;
+    infoHeader.compression = 0; // BI_RGB
+    infoHeader.sizeImage   = imageSize;
+
+    std::ofstream file(std::filesystem::path(path), std::ios::binary);
+    if (!file)
+        return false;
+
+    file.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
+    file.write(reinterpret_cast<const char*>(&infoHeader), sizeof(infoHeader));
+
+    std::vector<uint8_t> row(rowSize, 0);
+    const uint8_t* base = static_cast<const uint8_t*>(mapped.pData);
+    for (int y = static_cast<int>(height) - 1; y >= 0; --y) {
+        const uint8_t* src = base + static_cast<size_t>(y) * mapped.RowPitch;
+        for (uint32_t x = 0; x < width; ++x) {
+            // Back buffer is R8G8B8A8 (byte 0 = red); BMP stores BGR.
+            row[x * 3u + 0] = src[x * 4u + 2]; // B
+            row[x * 3u + 1] = src[x * 4u + 1]; // G
+            row[x * 3u + 2] = src[x * 4u + 0]; // R
+        }
+        file.write(reinterpret_cast<const char*>(row.data()), rowSize);
+    }
+
+    m_context->Unmap(staging.Get(), 0);
+    return file.good();
 }

@@ -23,7 +23,14 @@ enum class BlockType : uint8_t {
     GlowCrystal,
     Brazier,
     StairTread,
-    StairHeader
+    StairHeader,
+    MossStone,
+    GlowMushroom,
+    MossCarpet,
+    Wood,
+    Leaves,
+    PineLeaves,
+    Flower
 };
 
 // Stair header voxels fill the air above a tread: they are solid for
@@ -32,9 +39,23 @@ inline bool IsStairHeader(BlockType type) {
     return type == BlockType::StairHeader;
 }
 
+// Small decorative blocks that occupy an otherwise empty voxel but are drawn
+// as inset props.  They must never occlude neighbouring faces or ambient
+// occlusion, otherwise caves and forest floors develop holes.
+inline bool IsDecoration(BlockType type) {
+    return type == BlockType::Brazier || type == BlockType::GlowCrystal ||
+           type == BlockType::GlowMushroom || type == BlockType::MossCarpet ||
+           type == BlockType::Flower;
+}
+
 inline bool IsEmissiveBlock(BlockType type) {
     return type == BlockType::Lava || type == BlockType::GlowCrystal ||
-           type == BlockType::Brazier;
+           type == BlockType::Brazier || type == BlockType::GlowMushroom;
+}
+
+// Soft, non-solid plants.  They are visual only and may be walked through.
+inline bool IsPlant(BlockType type) {
+    return type == BlockType::MossCarpet || type == BlockType::Flower;
 }
 
 // ---------------------------------------------------------------------------
@@ -68,6 +89,13 @@ struct WorldNoise {
     FastNoiseLite caveMaskNoise;
     FastNoiseLite caveEntranceNoise;
     FastNoiseLite caveCavernNoise;
+
+    // Veloren-style underground regions.  A broad 2D field divides the cave
+    // network into ecological zones (mossy grottoes, mushroom forests,
+    // crystal vaults and ember depths) and a small 2D field clusters props
+    // into patches instead of scattering them evenly.
+    FastNoiseLite caveBiomeNoise;
+    FastNoiseLite cavePatchNoise;
 
     static constexpr int   SEA_LEVEL    = 46;
     static constexpr float BASE_HEIGHT  = 54.0f;
@@ -153,6 +181,18 @@ struct WorldNoise {
         caveCavernNoise.SetFractalOctaves(2);
         caveCavernNoise.SetFractalGain(0.45f);
         caveCavernNoise.SetSeed(seed + 306);
+
+        // 5. Underground biomes / environmental storytelling.
+        caveBiomeNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        caveBiomeNoise.SetFrequency(0.0050f);
+        caveBiomeNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
+        caveBiomeNoise.SetFractalOctaves(2);
+        caveBiomeNoise.SetFractalGain(0.45f);
+        caveBiomeNoise.SetSeed(seed + 311);
+
+        cavePatchNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        cavePatchNoise.SetFrequency(0.045f);
+        cavePatchNoise.SetSeed(seed + 312);
     }
 
     // -----------------------------------------------------------------------
@@ -237,17 +277,13 @@ struct WorldNoise {
         float steep = Saturate(slope * 7.0f);
         float mountain = Saturate((raw - (BASE_HEIGHT + 12.0f)) / 38.0f);
 
-        // Terraced Cube World landscape.
+        // Terraced Cube World landscape: flat two-block plateaus separated by
+        // crisp risers.  The old smoothstep version was continuous, so every
+        // gentle gradient still produced hundreds of 1-block shards; flat
+        // plateaus are both more readable and much closer to the reference.
         float stepNorm = raw / TERRACE_STEP;
         float stepBase = std::floor(stepNorm);
-        float stepFrac = stepNorm - stepBase;
-        float stepSmooth = stepFrac * stepFrac * stepFrac *
-                           (stepFrac * (stepFrac * 6.0f - 15.0f) + 10.0f);
-        // Soften the terraces: Cube World has stepped plateaus, but a fully
-        // quantised heightfield turns every gentle slope into a staircase.
-        // Blending toward the raw height keeps large readable blocks without
-        // the endless 2-block steps.
-        float terraced = Lerp(raw, (stepBase + stepSmooth) * TERRACE_STEP, 0.78f);
+        float terraced = (stepBase + 0.5f) * TERRACE_STEP;
 
         // --- River field ----------------------------------------------------
         // Evaluate the warped river field and its gradient.  The gradient
@@ -329,6 +365,13 @@ struct WorldNoise {
             height = Lerp(terraced, valleyTarget, inside);
         }
 
+        // Final snap: every column ends on a terrace, including the smooth
+        // river banks.  Without this, the blend between plateau and bank
+        // generated hundreds of isolated 1-block risers (dark grass shards).
+        height = std::floor((height + 0.001f) / TERRACE_STEP) * TERRACE_STEP;
+        if (r < waterWidth && height >= waterHeight)
+            height = waterHeight - 1.0f;
+
         return { height, waterHeight, riverFactor, slope, mountain };
     }
 
@@ -339,12 +382,47 @@ struct WorldNoise {
         bool  active;
         float cluster;
         float entrance;
+        float biome;
     };
 
     CaveColumn GetCaveColumn(float wx, float wz) const {
         float cluster = caveMaskNoise.GetNoise(wx, wz);
         float entrance = caveEntranceNoise.GetNoise(wx, wz);
-        return { cluster > 0.28f, cluster, entrance };
+        float biome = caveBiomeNoise.GetNoise(wx, wz);
+        return { cluster > 0.28f, cluster, entrance, biome };
+    }
+
+    // -----------------------------------------------------------------------
+    // Veloren-inspired cave ecology.  Biome selection is driven by the same
+    // broad noise field that shapes the cave system, then filtered by depth:
+    // damp mossy grottoes near the surface, glowing mushroom forests in the
+    // middle, crystal vaults deeper down and hot ember chambers at the bottom.
+    // -----------------------------------------------------------------------
+    enum class CaveBiome : uint8_t { Barren, Mossy, Mushroom, Crystal, Ember };
+
+    CaveBiome GetCaveBiome(float wx, float wy, float wz, const TerrainSample& ts,
+                           const CaveColumn& col) const {
+        if (!col.active) return CaveBiome::Barren;
+        (void)wx; (void)wz;
+        float depth = ts.height - wy;
+        if (depth < 2.0f) return CaveBiome::Barren;
+
+        // Keep the four ecological bands readable: each one owns a distinct
+        // depth band, with the biome field selecting whether that band is
+        // fertile, crystalline or barren.
+        if (depth > 34.0f) return CaveBiome::Ember;
+        if (depth > 14.0f && col.biome > 0.40f) return CaveBiome::Crystal;
+        if (depth < 24.0f && col.biome > 0.0f) return CaveBiome::Mossy;
+        if (depth > 4.0f && col.biome > -0.15f) return CaveBiome::Mushroom;
+        return CaveBiome::Barren;
+    }
+
+    // Small clustered props instead of per-voxel sprinkles.  The patch field
+    // decides where a "grove" or "crystal pocket" sits; the integer hash makes
+    // individual props inside it irregular.
+    bool DecorPatch(float wx, float wz, float threshold) const {
+        float n = cavePatchNoise.GetNoise(wx, wz);
+        return n > threshold;
     }
 
     enum class CaveHit : uint8_t { None, Air, Crystal };
@@ -397,6 +475,84 @@ struct WorldNoise {
     }
 
     // -----------------------------------------------------------------------
+    // Cave props.  Veloren grows whole mushroom forests and crystal clusters
+    // on cave floors; at voxel scale the readable version is a glowing cap
+    // with a stem, thick moss carpets, crystal pockets, ember pools and the
+    // occasional stalactite.  Props are placed only on cave *floors* (a solid
+    // block underneath) so they never float in a tunnel.
+    // -----------------------------------------------------------------------
+    BlockType SampleCaveDecor(int wx, int wy, int wz, const CaveColumn& col,
+                              const TerrainSample& ts) const {
+        if (!col.active || wy < 4 || wy > 240) return BlockType::Air;
+        // Keep cave props well below the surface.  Moss carpets and glowing
+        // mushrooms placed right at a cave mouth looked like dark shards
+        // scattered across the grass from above.
+        if (wy > static_cast<int>(ts.height) - 8) return BlockType::Air;
+
+        uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xC0DEu);
+
+        // Sparse hanging stone teeth, attached to the ceiling.
+        if ((h & 31u) == 0u) {
+            CaveHit above = ProbeCave(static_cast<float>(wx), static_cast<float>(wy + 1),
+                                      static_cast<float>(wz), col, ts.height, ts.riverFactor);
+            if (above == CaveHit::None && wy + 1 <= static_cast<int>(ts.height))
+                return BlockType::Stone;
+        }
+
+        CaveBiome biome = GetCaveBiome(static_cast<float>(wx), static_cast<float>(wy),
+                                       static_cast<float>(wz), ts, col);
+
+        // Crystal vaults also grow downward from the ceiling: hanging
+        // clusters light the chamber from above and reward looking up.
+        if (biome == CaveBiome::Crystal && (h & 31u) == 0u) {
+            CaveHit above = ProbeCave(static_cast<float>(wx), static_cast<float>(wy + 1),
+                                      static_cast<float>(wz), col, ts.height, ts.riverFactor);
+            if (above == CaveHit::None && wy + 1 <= static_cast<int>(ts.height))
+                return BlockType::GlowCrystal;
+        }
+
+        // Only a fraction of the cave volume performs the extra floor probe.
+        if ((h & 1u) != 0u) return BlockType::Air;
+        CaveHit below = ProbeCave(static_cast<float>(wx), static_cast<float>(wy - 1),
+                                  static_cast<float>(wz), col, ts.height, ts.riverFactor);
+        if (below != CaveHit::None || wy - 1 <= 2) return BlockType::Air;
+
+        const float fwx = static_cast<float>(wx);
+        const float fwz = static_cast<float>(wz);
+
+        switch (biome) {
+            case CaveBiome::Mossy: {
+                // A soft green carpet, with small glowing mushrooms tucked in
+                // the damper corners and occasional mirror-still puddles.
+                if ((h % 53u) == 0u) return BlockType::Water;
+                if ((h % 100u) < 66u) return BlockType::MossCarpet;
+                if ((h % 31u) == 0u) return BlockType::GlowMushroom;
+                break;
+            }
+            case CaveBiome::Mushroom: {
+                if (DecorPatch(fwx, fwz, 0.05f) && (h % 100u) < 55u)
+                    return BlockType::GlowMushroom;
+                if ((h % 91u) == 0u) return BlockType::MossCarpet;
+                break;
+            }
+            case CaveBiome::Crystal: {
+                if (DecorPatch(fwx, fwz, 0.18f) && (h % 100u) < 52u)
+                    return BlockType::GlowCrystal;
+                break;
+            }
+            case CaveBiome::Ember: {
+                if (DecorPatch(fwx, fwz, 0.30f) && (h % 100u) < 45u)
+                    return BlockType::Lava;
+                if ((h % 100u) < 12u) return BlockType::DeepStone;
+                break;
+            }
+            default:
+                break;
+        }
+        return BlockType::Air;
+    }
+
+    // -----------------------------------------------------------------------
     // Dungeons
     //
     // Placed on a lattice of 44x44 cells.  Each cell may contain a brick room.
@@ -420,6 +576,7 @@ struct WorldNoise {
         int   shaftZ   = 0;
         bool  entrance = false;
         bool  lava     = false;
+        int   style    = 0;   // 0 hall, 1 vault, 2 ember, 3 overgrown
     };
 
     bool CellHasRoom(int gx, int gz) const {
@@ -473,6 +630,13 @@ struct WorldNoise {
         room.entrance = (chosenCell == myCell);
         room.lava     = (((h >> 7) % 6u) == 0u);
 
+        // Room archetypes, borrowed from Veloren's site plots: an open pillared
+        // hall, a crystal vault, an ember chamber with a lava pool and an
+        // overgrown, moss-covered room.  Each one changes props, lighting and
+        // flooring while keeping the same walkable shell.
+        room.style = static_cast<int>((h >> 25) % 4u);
+        if (room.lava) room.style = 2;
+
         int sx = (h & 0x0040u) ? 1 : -1;
         int sz = (h & 0x0080u) ? 1 : -1;
         // Keep the stair two blocks inside the walls: the shaft's outer ring
@@ -484,9 +648,27 @@ struct WorldNoise {
         return true;
     }
 
+    // -----------------------------------------------------------------------
+    // Surface forests (Veloren's overworld is defined by readable tree
+    // silhouettes).  A 12x12 lattice keeps canopies inside their own cell, so
+    // a chunk can evaluate a tree from the current column alone -- no
+    // neighbour scans, no seams and no floating crowns.
+    // -----------------------------------------------------------------------
+    static constexpr int TREE_CELL = 12;
+
+    struct TreeInfo {
+        bool exists  = false;
+        int  anchorX = 0;
+        int  anchorZ = 0;
+        int  baseY   = 0;
+        int  height  = 0;
+        int  type    = 0;   // 0 broadleaf, 1 pine
+    };
+
     struct ColumnContext {
         TerrainSample terrain;
         CaveColumn    cave;
+        TreeInfo      tree;
         std::array<DungeonRoom, 9> rooms;
         int roomCount = 0;
     };
@@ -499,6 +681,58 @@ struct WorldNoise {
         return nullptr;
     }
 
+    // Tree anchors are per-cell, but a chunk asks for them once per column.
+    // A tiny thread-local cache makes the extra terrain probe effectively free
+    // while keeping generation deterministic on every worker thread.
+    TreeInfo GetTreeForCell(int tcx, int tcz) const {
+        struct Entry { int cx = 0x7FFFFFFF; int cz = 0x7FFFFFFF; TreeInfo info; };
+        static thread_local Entry cache[8];
+        uint32_t slot = ((static_cast<uint32_t>(tcx) * 73856093u) ^
+                         (static_cast<uint32_t>(tcz) * 19349663u)) & 7u;
+        if (cache[slot].cx == tcx && cache[slot].cz == tcz) return cache[slot].info;
+
+        TreeInfo tree;
+        uint32_t th = Hash2(tcx, tcz, static_cast<uint32_t>(m_seed) + 0x7A3Eu);
+        if ((th % 100u) < 58u) {
+            int ax = tcx * TREE_CELL + 3 + static_cast<int>((th >> 8) % 6u);
+            int az = tcz * TREE_CELL + 3 + static_cast<int>((th >> 14) % 6u);
+            TerrainSample at = GetTerrainSample(static_cast<float>(ax) + 0.5f,
+                                                static_cast<float>(az) + 0.5f);
+            bool plantable = at.height > static_cast<float>(SEA_LEVEL) + 2.0f &&
+                             at.height < 86.0f &&
+                             at.riverFactor < 0.12f &&
+                             at.slope < 0.72f;
+            if (plantable) {
+                // Never grow a tree on top of a dungeon's surface entrance.
+                int gx = FloorDiv(ax, DUNGEON_CELL);
+                int gz = FloorDiv(az, DUNGEON_CELL);
+                for (int dz = -1; dz <= 1 && plantable; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        DungeonRoom r;
+                        if (!GetRoom(gx + dx, gz + dz, r) || !r.entrance) continue;
+                        if (!EntranceShaftAllowed(r, at)) continue;
+                        if (std::abs(ax - r.shaftX) <= 5 && std::abs(az - r.shaftZ) <= 5) {
+                            plantable = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (plantable) {
+                tree.exists  = true;
+                tree.anchorX = ax;
+                tree.anchorZ = az;
+                tree.baseY   = static_cast<int>(std::floor(at.height));
+                tree.type    = (at.height > 64.0f || at.mountain > 0.30f) ? 1 : 0;
+                tree.height  = (tree.type == 0)
+                                   ? 5 + static_cast<int>((th >> 18) % 4u)
+                                   : 7 + static_cast<int>((th >> 18) % 5u);
+            }
+        }
+        cache[slot] = {tcx, tcz, tree};
+        return tree;
+    }
+
     ColumnContext GetColumnContext(float wx, float wz) const {
         ColumnContext ctx;
         ctx.terrain = GetTerrainSample(wx, wz);
@@ -508,6 +742,7 @@ struct WorldNoise {
         int iz = static_cast<int>(std::floor(wz));
         int gx = FloorDiv(ix, DUNGEON_CELL);
         int gz = FloorDiv(iz, DUNGEON_CELL);
+        ctx.tree = GetTreeForCell(FloorDiv(ix, TREE_CELL), FloorDiv(iz, TREE_CELL));
 
         // Start with the column's own cell.  Entry order matters: whichever
         // room is evaluated first wins, and rooms never intrude on other
@@ -534,6 +769,47 @@ struct WorldNoise {
         return ((h & 7u) < 2u) ? BlockType::MossyBrick : BlockType::DungeonBrick;
     }
 
+    // Voxel tree built from the cached anchor.  Broadleaf trees have a
+    // rounded cube crown; highland trees are taller pines with a conical
+    // silhouette, so forest regions read differently at a glance.
+    BlockType SampleTreeBlock(int wx, int wy, int wz, const ColumnContext& ctx) const {
+        const TreeInfo& t = ctx.tree;
+        if (!t.exists) return BlockType::Air;
+        if (wy <= t.baseY) return BlockType::Air;
+
+        int top = t.baseY + t.height;
+        int dx  = wx - t.anchorX;
+        int dz  = wz - t.anchorZ;
+        if (dx < -3 || dx > 3 || dz < -3 || dz > 3) return BlockType::Air;
+
+        // Trunk (also the core of the crown).
+        if (dx == 0 && dz == 0 && wy <= top + 1) return BlockType::Wood;
+
+        if (t.type == 0) {
+            int dy = wy - top;
+            int radius;
+            if (dy >= -2 && dy <= 0)      radius = 2;
+            else if (dy == 1)             radius = 1;
+            else if (dy == 2)             radius = 1;
+            else                          return BlockType::Air;
+            if (dx * dx + dz * dz <= radius * radius)
+                return BlockType::Leaves;
+        } else {
+            // Pine: stacked diamond layers tapering to a point.
+            int layerBase = t.baseY + 3;
+            int layers    = (std::max)(top - layerBase, 1);
+            if (wy >= layerBase && wy <= top + 1) {
+                float tt = static_cast<float>(wy - layerBase) /
+                           static_cast<float>(layers);
+                int radius = static_cast<int>(std::lround(Lerp(2.6f, 0.0f,
+                                                               Saturate(tt))));
+                if (std::abs(dx) + std::abs(dz) <= radius)
+                    return BlockType::PineLeaves;
+            }
+        }
+        return BlockType::Air;
+    }
+
     bool IsDungeonSealed(const DungeonRoom& room, const TerrainSample& ts) const {
         if (ts.height < static_cast<float>(room.ceilY) + 4.0f) return false;
         if (ts.riverFactor > 0.08f && ts.height < static_cast<float>(room.ceilY) + 8.0f)
@@ -545,7 +821,7 @@ struct WorldNoise {
     // room record (rooms are shared with every neighbouring column context).
     bool EntranceShaftAllowed(const DungeonRoom& room, const TerrainSample& ts) const {
         if (ts.riverFactor > 0.05f) return false;
-        if (ts.height < SEA_LEVEL + 2.0f) return false;
+        if (ts.height < SEA_LEVEL + 4.0f) return false;
         if (ts.height < static_cast<float>(room.ceilY) + 5.0f) return false;
         return true;
     }
@@ -566,10 +842,12 @@ struct WorldNoise {
             int top = room.ceilY + 2;
             if (room.entrance) top = static_cast<int>(ctx.terrain.height) + 2;
             if (wy < bottom || wy > top) continue;
-            int boxMinX = (std::min)(room.centerX - room.halfX - 1, room.shaftX - 2);
-            int boxMaxX = (std::max)(room.centerX + room.halfX + 1, room.shaftX + 2);
-            int boxMinZ = (std::min)(room.centerZ - room.halfZ - 1, room.shaftZ - 2);
-            int boxMaxZ = (std::max)(room.centerZ + room.halfZ + 1, room.shaftZ + 2);
+            // Cover the whole cell, not just the room shell: corridors run
+            // from the room wall to the cell boundary.
+            int boxMinX = room.cellX * DUNGEON_CELL - 2;
+            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
+            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
+            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
             if (wx < boxMinX || wx > boxMaxX) continue;
             if (wz < boxMinZ || wz > boxMaxZ) continue;
             return true;
@@ -582,6 +860,12 @@ struct WorldNoise {
         if (wy < 3) return false;
         if (!DungeonNear(ctx, wx, wy, wz)) return false;
 
+        // Pass 1: entrance shafts, stair shafts and room shells.  We keep the
+        // first shell instead of returning it, because a corridor belonging
+        // to a *neighbouring* room may still need to carve a doorway through
+        // it (otherwise rooms on cell boundaries seal each other shut).
+        DungeonSample shell;
+        bool haveShell = false;
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
 
@@ -591,22 +875,45 @@ struct WorldNoise {
 
             if (!IsDungeonSealed(room, ctx.terrain)) continue;
 
-            // Room box, expanded for the stair footprint (the shaft sits two
-            // blocks inside the walls, so it can poke past the box corner).
-            int boxMinX = (std::min)(room.centerX - room.halfX - 1, room.shaftX - 2);
-            int boxMaxX = (std::max)(room.centerX + room.halfX + 1, room.shaftX + 2);
-            int boxMinZ = (std::min)(room.centerZ - room.halfZ - 1, room.shaftZ - 2);
-            int boxMaxZ = (std::max)(room.centerZ + room.halfZ + 1, room.shaftZ + 2);
+            int boxMinX = room.cellX * DUNGEON_CELL - 2;
+            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
+            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
+            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
             if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
 
-            // Vertical shaft (room floor -> deep caves), with a spiral stair.
             if (SampleDownShaft(room, wx, wy, wz, out)) return true;
 
-            // Room interior and shell.
-            if (SampleRoom(room, wx, wy, wz, out)) return true;
+            DungeonSample roomSample;
+            if (!haveShell && SampleRoom(room, wx, wy, wz, roomSample)) {
+                shell = roomSample;
+                haveShell = true;
+            }
+        }
 
-            // Corridors carve through the shell, including doorways.
+        // Pass 2: corridors from every nearby room are allowed to cut through
+        // any shell/doorway in their lane.
+        for (int i = 0; i < ctx.roomCount; ++i) {
+            const DungeonRoom& room = ctx.rooms[i];
+            if (!IsDungeonSealed(room, ctx.terrain)) continue;
+            int boxMinX = room.cellX * DUNGEON_CELL - 2;
+            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
+            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
+            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
+            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
+
             if (SampleCorridor(room, ctx, wx, wy, wz, out)) return true;
+        }
+
+        if (haveShell) {
+            out = shell;
+            return true;
+        }
+
+        // Pass 3: room interiors and props.
+        for (int i = 0; i < ctx.roomCount; ++i) {
+            const DungeonRoom& room = ctx.rooms[i];
+            if (!IsDungeonSealed(room, ctx.terrain)) continue;
+            if (SampleRoomDetails(room, wx, wy, wz, out)) return true;
         }
         return false;
     }
@@ -704,7 +1011,7 @@ struct WorldNoise {
                              int wx, int wy, int wz, DungeonSample& out) const {
         const TerrainSample& ts = ctx.terrain;
         if (ts.riverFactor > 0.05f) return false;
-        if (ts.height < SEA_LEVEL + 2.0f) return false;
+        if (ts.height < SEA_LEVEL + 4.0f) return false;
         if (ts.height < static_cast<float>(room.ceilY) + 5.0f) return false;
 
         int topY = static_cast<int>(std::floor(ts.height));
@@ -731,13 +1038,11 @@ struct WorldNoise {
 
         out.active = true;
         if (adx <= 1 && adz <= 1) {
+            // Completely open 3x3 well from the surface down to the room.
+            // (The old code dropped a decorative brick ledge into the shaft
+            // every third block, which made the entrance impossible to use
+            // without breaking blocks.)
             out.type = BlockType::Air;
-            if (wy % 3 == 0) {
-                int dir = (wy / 3) % 4;
-                int ox = (dir == 0) ? 1 : (dir == 1) ? -1 : 0;
-                int oz = (dir == 2) ? 1 : (dir == 3) ? -1 : 0;
-                if (sdx == ox && sdz == oz) out.type = ShellBlock(wx, wy, wz);
-            }
             return true;
         }
 
@@ -749,8 +1054,9 @@ struct WorldNoise {
         return true;
     }
 
-    // Room fixtures (pillars, dais, lava, sconces).  Runs before corridors and
-    // the shell so nothing can overwrite them.
+    // Room dressing.  Every prop is outside the 3-wide central cross and the
+    // stair footprint, so a room remains walkable from every doorway to the
+    // shaft without breaking or placing a single block.
     bool SampleRoomDetails(const DungeonRoom& room, int wx, int wy, int wz,
                            DungeonSample& out) const {
         int dx = wx - room.centerX;
@@ -759,44 +1065,111 @@ struct WorldNoise {
         int adz = std::abs(dz);
 
         if (adx > room.halfX || adz > room.halfZ) return false;
-        if (wy < room.floorY || wy >= room.ceilY) return false;
+        if (wy < room.floorY - 1 || wy >= room.ceilY) return false;
 
-        // Doorway lanes are kept clear: the 3-wide cross through the room
-        // centre is the only guaranteed path between corridors without
-        // block breaking, so nothing may stand in it.
-        bool doorwayLane = (wy <= room.floorY + 1) && (adx <= 1 || adz <= 1);
-        if (doorwayLane) {
+        auto emit = [&](BlockType type) {
             out.active = true;
-            out.type = BlockType::Air;
+            out.type = type;
             return true;
+        };
+
+        // Floor finish.  Normally SampleRoom has already produced the slab
+        // and this is unreachable, but it also makes the function safe to
+        // call on its own.
+        if (wy == room.floorY - 1) {
+            if (std::abs(wx - room.shaftX) <= 1 && std::abs(wz - room.shaftZ) <= 1)
+                return false;
+            if (room.style == 3 && ((adx * 7 + adz * 3) & 3) == 0)
+                return emit(BlockType::MossStone);
+            if (room.style == 1 && (adx + adz) % 3 == 0)
+                return emit(BlockType::MossyBrick);
+            return false;
         }
 
+        // Every interior cell must be resolved here now that SampleRoom only
+        // builds the structural shell.  Props overwrite this default below.
         out.active = true;
         out.type = BlockType::Air;
 
-        // Corner pillars.
-        if (adx == room.halfX - 2 && adz == room.halfZ - 2)
-            out.type = ShellBlock(wx, wy, wz);
+        // A hanging lantern in the middle of the ceiling.  It is above head
+        // height, so it lights the room without obstructing the central cross.
+        if (wy == room.ceilY - 1 && adx == 0 && adz == 0)
+            return emit(BlockType::Brazier);
 
-        // Central dais with a beacon.
-        if (wy == room.floorY && adx <= 1 && adz <= 1)
-            out.type = BlockType::DungeonBrick;
-        if (wy == room.floorY + 1 && adx == 0 && adz == 0)
-            out.type = BlockType::GlowCrystal;
+        // The stairwell column stays clear.
+        if (std::abs(wx - room.shaftX) <= 2 && std::abs(wz - room.shaftZ) <= 2)
+            return true;
 
-        // Lava pool in one corner (decorative only: there is no gameplay).
-        if (room.lava && wy == room.floorY &&
-            dx >= room.halfX - 3 && dz >= room.halfZ - 3)
-            out.type = BlockType::Lava;
+        // Nothing may occupy the central walking cross.
+        const bool lane = (adx <= 1 || adz <= 1);
+        if (lane) return true;
 
-        // Two opposing wall sconces (plus the dais beacon) instead of a light
-        // on every wall.  Sparse lights keep deep, readable shadows.
-        if (wy == room.floorY + 2 && adx == room.halfX && dz == 0)
-            out.type = BlockType::Brazier;
+        // Corner chosen opposite the stair, so lava/crystal clusters can never
+        // trap the player against the shaft.
+        int cx = (room.shaftX > room.centerX) ? -1 : 1;
+        int cz = (room.shaftZ > room.centerZ) ? -1 : 1;
+        int cornerX = cx * (room.halfX - 2);
+        int cornerZ = cz * (room.halfZ - 2);
 
-        // Rubble and beams are gone: they cluttered corridors and, without
-        // block breaking, every obstruction is permanent.  The ground floor of
-        // a room must stay reliably walkable from every doorway to the shaft.
+        // ---- Ceiling beams (well above head height) -----------------------
+        if (wy == room.ceilY - 1) {
+            if (adx == room.halfX - 1 || adz == room.halfZ - 1)
+                return emit(BlockType::DungeonBrick);
+            if ((adx % 4 == 0 && adz <= room.halfZ - 1) ||
+                (adz % 4 == 0 && adx <= room.halfX - 1))
+                return emit(BlockType::DungeonBrick);
+        }
+
+        // ---- Four corner pillars ------------------------------------------
+        if (adx == room.halfX - 1 && adz == room.halfZ - 1) {
+            return emit(room.style == 3 ? BlockType::MossStone : BlockType::DungeonBrick);
+        }
+
+        // ---- Wall sconces --------------------------------------------------
+        if (wy == room.floorY + 2) {
+            if (adx == room.halfX - 1 && (adz == 3 || adz == -3))
+                return emit(BlockType::Brazier);
+            if (adz == room.halfZ - 1 && (adx == 3 || adx == -3))
+                return emit(BlockType::Brazier);
+        }
+
+        switch (room.style) {
+            case 1: // Crystal vault: glowing clusters in the safe corner.
+                if (adx >= room.halfX - 2 && adz >= room.halfZ - 2 &&
+                    dx * cx > 0 && dz * cz > 0) {
+                    if (wy == room.floorY || wy == room.floorY + 1)
+                        return emit(BlockType::GlowCrystal);
+                }
+                break;
+
+            case 2: // Ember chamber: a corner lava pool.
+                if (dx * cx > 0 && dz * cz > 0 &&
+                    adx >= room.halfX - 3 && adz >= room.halfZ - 3) {
+                    if (wy == room.floorY) return emit(BlockType::Lava);
+                    if (wy == room.floorY + 1 && adx == room.halfX - 1 &&
+                        adz == room.halfZ - 1)
+                        return emit(BlockType::Brazier);
+                }
+                break;
+
+            case 3: // Overgrown room: moss, mushrooms and damp stone.
+                if (wy == room.floorY &&
+                    adx >= room.halfX - 3 && adz >= room.halfZ - 3) {
+                    return emit((Hash3(wx, wy, wz, 0x3C0FFEEu) & 1u)
+                                    ? BlockType::MossCarpet
+                                    : BlockType::GlowMushroom);
+                }
+                if (wy == room.floorY && dx == cornerX && dz == cornerZ)
+                    return emit(BlockType::GlowMushroom);
+                break;
+
+            default: // Pillared hall: a pair of braziers flanking the corner.
+                if (wy == room.floorY + 1 &&
+                    adx == room.halfX - 2 && adz == room.halfZ - 2)
+                    return emit(BlockType::GlowCrystal);
+                break;
+        }
+
         return true;
     }
 
@@ -842,16 +1215,22 @@ struct WorldNoise {
         if (wy < room.floorY || wy > room.ceilY) return false;
         if (adx > room.halfX + 1 || adz > room.halfZ + 1) return false;
 
-        // Walls are only needed where the interior is not already open.
+        // The open interior is resolved by SampleRoomDetails, which also
+        // places props.  Returning false here is what lets those props exist.
         bool interior = adx <= room.halfX && adz <= room.halfZ;
         if (!interior) {
             out.active = true;
-            out.type = ShellBlock(wx, wy, wz);
+            // A contrasting lower course gives the room a readable base and
+            // breaks up the flat brick wallpaper.
+            if (wy <= room.floorY + 1) {
+                uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xB453u);
+                out.type = (h & 1u) ? BlockType::Cobblestone : BlockType::MossyBrick;
+            } else {
+                out.type = ShellBlock(wx, wy, wz);
+            }
             return true;
         }
-        out.active = true;
-        out.type = BlockType::Air;
-        return true;
+        return false;
     }
 
     // One straight corridor segment (3 blocks wide, 4 high, flat slab floor).
@@ -865,7 +1244,10 @@ struct WorldNoise {
     bool SampleCorridorSegment(const DungeonRoom& room, bool alongX,
                                int uMin, int uMax, int lateralCenter,
                                int wx, int wy, int wz, DungeonSample& out) const {
-        if (wy < room.floorY - 1 || wy > room.ceilY) return false;
+        // Fixed corridor height keeps the two halves consistent even when the
+        // rooms have slightly different ceiling heights.
+        const int corridorTop = room.floorY + 4;
+        if (wy < room.floorY - 1 || wy > corridorTop) return false;
 
         int u = alongX ? wx : wz;
         int v = alongX ? wz : wx;
@@ -891,38 +1273,68 @@ struct WorldNoise {
 
     bool SampleCorridor(const DungeonRoom& room, const ColumnContext& ctx,
                         int wx, int wy, int wz, DungeonSample& out) const {
-        // Corridors run all the way into the room interior (not just to the
-        // wall), guaranteeing an open, level path from every doorway.
-        // East / west.
+        // Corridors are L-shaped: a straight run from the room wall to the
+        // cell boundary, plus a shared connector at that boundary that spans
+        // the offset between the two rooms' centre lines.  The old purely
+        // axis-aligned halves missed each other whenever neighbouring rooms
+        // had different centre offsets.
+        const int eastBoundary  = (room.cellX + 1) * DUNGEON_CELL;
+        const int westBoundary  = room.cellX * DUNGEON_CELL;
+        const int southBoundary = (room.cellZ + 1) * DUNGEON_CELL;
+        const int northBoundary = room.cellZ * DUNGEON_CELL;
+
         if (const DungeonRoom* east = FindRoom(ctx, room.cellX + 1, room.cellZ)) {
-            if (east->floorY == room.floorY &&
-                SampleCorridorSegment(room, true, room.centerX,
-                                      (room.cellX + 1) * DUNGEON_CELL, room.centerZ,
-                                      wx, wy, wz, out))
-                return true;
+            if (east->floorY == room.floorY) {
+                if (SampleCorridorSegment(room, true, room.centerX + room.halfX,
+                                          eastBoundary, room.centerZ,
+                                          wx, wy, wz, out))
+                    return true;
+                int z0 = (std::min)(room.centerZ, east->centerZ);
+                int z1 = (std::max)(room.centerZ, east->centerZ);
+                if (SampleCorridorSegment(room, false, z0, z1, eastBoundary,
+                                          wx, wy, wz, out))
+                    return true;
+            }
         }
         if (const DungeonRoom* west = FindRoom(ctx, room.cellX - 1, room.cellZ)) {
-            if (west->floorY == room.floorY &&
-                SampleCorridorSegment(room, true, room.cellX * DUNGEON_CELL,
-                                      room.centerX, room.centerZ,
-                                      wx, wy, wz, out))
-                return true;
+            if (west->floorY == room.floorY) {
+                if (SampleCorridorSegment(room, true, westBoundary,
+                                          room.centerX - room.halfX, room.centerZ,
+                                          wx, wy, wz, out))
+                    return true;
+                int z0 = (std::min)(room.centerZ, west->centerZ);
+                int z1 = (std::max)(room.centerZ, west->centerZ);
+                if (SampleCorridorSegment(room, false, z0, z1, westBoundary,
+                                          wx, wy, wz, out))
+                    return true;
+            }
         }
 
-        // South / north.
         if (const DungeonRoom* south = FindRoom(ctx, room.cellX, room.cellZ + 1)) {
-            if (south->floorY == room.floorY &&
-                SampleCorridorSegment(room, false, room.centerZ,
-                                      (room.cellZ + 1) * DUNGEON_CELL, room.centerX,
-                                      wx, wy, wz, out))
-                return true;
+            if (south->floorY == room.floorY) {
+                if (SampleCorridorSegment(room, false, room.centerZ + room.halfZ,
+                                          southBoundary, room.centerX,
+                                          wx, wy, wz, out))
+                    return true;
+                int x0 = (std::min)(room.centerX, south->centerX);
+                int x1 = (std::max)(room.centerX, south->centerX);
+                if (SampleCorridorSegment(room, true, x0, x1, southBoundary,
+                                          wx, wy, wz, out))
+                    return true;
+            }
         }
         if (const DungeonRoom* north = FindRoom(ctx, room.cellX, room.cellZ - 1)) {
-            if (north->floorY == room.floorY &&
-                SampleCorridorSegment(room, false, room.cellZ * DUNGEON_CELL,
-                                      room.centerZ, room.centerX,
-                                      wx, wy, wz, out))
-                return true;
+            if (north->floorY == room.floorY) {
+                if (SampleCorridorSegment(room, false, northBoundary,
+                                          room.centerZ - room.halfZ, room.centerX,
+                                          wx, wy, wz, out))
+                    return true;
+                int x0 = (std::min)(room.centerX, north->centerX);
+                int x1 = (std::max)(room.centerX, north->centerX);
+                if (SampleCorridorSegment(room, true, x0, x1, northBoundary,
+                                          wx, wy, wz, out))
+                    return true;
+            }
         }
         return false;
     }
@@ -946,7 +1358,12 @@ struct WorldNoise {
             CaveHit hit = ProbeCave(static_cast<float>(wx), static_cast<float>(wy),
                                     static_cast<float>(wz), ctx.cave,
                                     ts.height, ts.riverFactor);
-            if (hit == CaveHit::Air) return BlockType::Air;
+            if (hit == CaveHit::Air) {
+                // Cave props are only evaluated on cave-floor cells, so they
+                // read as growth and pools rather than floating clutter.
+                BlockType prop = SampleCaveDecor(wx, wy, wz, ctx.cave, ts);
+                return prop;
+            }
 
             BlockType base = SurfaceBlock(wx, wy, wz, ts);
             if (hit == CaveHit::Crystal) return BlockType::GlowCrystal;
@@ -954,6 +1371,23 @@ struct WorldNoise {
         }
 
         if (wy <= maxWaterY) return BlockType::Water;
+
+        // Forests grow above the terrain surface.  The tree anchor is cached
+        // per 12x12 cell, and its crown never leaves that cell.
+        if (wy <= maxY + 24) {
+            BlockType tree = SampleTreeBlock(wx, wy, wz, ctx);
+            if (tree != BlockType::Air) return tree;
+        }
+
+        // Sparse wildflowers on open grass, another small Cube World /
+        // Veloren touch that makes the ground plane less uniform.
+        if (wy == maxY + 1 && ts.riverFactor < 0.10f) {
+            BlockType below = SurfaceBlock(wx, maxY, wz, ts);
+            if (below == BlockType::Grass) {
+                uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF10A9u);
+                if ((h % 100u) < 3u) return BlockType::Flower;
+            }
+        }
         return BlockType::Air;
     }
 

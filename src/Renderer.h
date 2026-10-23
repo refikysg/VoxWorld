@@ -7,6 +7,7 @@
 #include <vector>
 #include <cstdint>
 #include <string>
+#include <algorithm>
 
 #include "Camera.h"
 
@@ -71,8 +72,19 @@ public:
                                     const std::vector<uint32_t>& indices);
     void DrawChunk(const ChunkGPUData& data);
 
+    // Development helper: read the current back buffer into a 24-bit BMP.
+    // Used by --shot for deterministic screenshots without desktop capture.
+    bool SaveScreenshot(const std::wstring& path);
+
     void SetPointLights(const std::vector<VoxelLight>& lights) { m_pointLights = lights; }
     void SetUnderground(bool underground) { m_underground = underground; }
+    bool IsUnderground() const { return m_underground; }
+
+    // Time of day in hours [0,24).  The cycle is deliberately slow so the
+    // world does not strobe between sunset and night while exploring.
+    void  SetTimeOfDay(float hours);
+    float GetTimeOfDay() const { return m_timeOfDay; }
+    void  SetDayLength(float seconds) { m_dayLength = (std::max)(seconds, 30.0f); }
 
     int GetWidth()  const { return m_width; }
     int GetHeight() const { return m_height; }
@@ -96,6 +108,8 @@ private:
     int m_width  = 0;
     int m_height = 0;
     float m_time = 0.0f;
+    float m_timeOfDay = 9.0f;      // start mid-morning
+    float m_dayLength = 600.0f;    // 10 real minutes per in-game day
 
     ComPtr<ID3D11Device>           m_device;
     ComPtr<ID3D11DeviceContext>    m_context;
