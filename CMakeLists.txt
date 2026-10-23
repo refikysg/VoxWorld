@@ -22,13 +22,11 @@ target_include_directories(VoxWorld PRIVATE src)
 #   WorldAudit  - dungeon / cave / tree walkability audit
 #   ChunkBench  - chunk generation and meshing benchmark
 #   WorldDump   - byte-exact block dump for regression comparison
-#   RiverStats  - how much terrain work the river pass actually costs
 add_executable(WorldAudit tools/WorldAudit.cpp)
 add_executable(ChunkBench tools/ChunkBench.cpp src/Chunk.cpp src/Camera.cpp)
 add_executable(WorldDump tools/WorldDump.cpp src/Chunk.cpp src/Camera.cpp)
-add_executable(RiverStats tools/RiverStats.cpp)
 
-foreach(tool WorldAudit ChunkBench WorldDump RiverStats)
+foreach(tool WorldAudit ChunkBench WorldDump)
     target_include_directories(${tool} PRIVATE src)
     set_target_properties(${tool} PROPERTIES WIN32_EXECUTABLE FALSE)
 endforeach()
