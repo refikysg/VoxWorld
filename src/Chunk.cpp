@@ -124,6 +124,7 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
     int worldZBase = m_chunkZ * CHUNK_SIZE_Z;
 
     m_lights.clear();
+    m_maxHeight = 0;
 
     for (int x = 0; x < CHUNK_SIZE_X; ++x) {
         int wx = worldXBase + x;
@@ -326,7 +327,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
 
                 if (block == BlockType::Flower) {
                     addCross(worldXBase + x + 0.5f, static_cast<float>(y),
-                             worldZBase + z + 0.5f, 0.62f, 0.74f, 18.0f,
+                             worldZBase + z + 0.5f, 0.30f, 0.38f, 18.0f,
                              baseColor, 0.92f);
                     continue;
                 }
@@ -334,7 +335,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 if (block == BlockType::GrassTuft) {
                     XMFLOAT3 tint = {0.58f, 0.88f, 0.48f};
                     addCross(worldXBase + x + 0.5f, static_cast<float>(y),
-                             worldZBase + z + 0.5f, 0.82f, 0.72f, 19.0f,
+                             worldZBase + z + 0.5f, 0.34f, 0.32f, 19.0f,
                              tint, 0.96f);
                     continue;
                 }
@@ -376,8 +377,22 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     int nz = z + FACE_DIR[face][2];
 
                     BlockType neighbor = GetNeighborBlock(nx, ny, nz, worldNoise);
-                    if (!ShouldEmitFace(block, neighbor))
+                    if (block == BlockType::Water) {
+                        if (face == 2) {
+                            if (neighbor != BlockType::Air) continue;
+                        } else {
+                            if (face == 3) continue;
+                            // Only bridge a step down into another water
+                            // column.  Shore faces are skipped, so we do not
+                            // build blue walls against sand.
+                            if (GetNeighborBlock(x, y + 1, z, worldNoise) == BlockType::Water)
+                                continue;
+                            if (GetNeighborBlock(nx, ny - 1, nz, worldNoise) != BlockType::Water)
+                                continue;
+                        }
+                    } else if (!ShouldEmitFace(block, neighbor)) {
                         continue;
+                    }
 
                     // Minecraft-style per-face materials: grass blocks show a
                     // muted grassy-dirt side instead of bright green cliffs,

@@ -102,7 +102,7 @@ struct WorldNoise {
 
     static constexpr int   SEA_LEVEL    = 46;
     static constexpr float BASE_HEIGHT  = 54.0f;
-    static constexpr float TERRACE_STEP = 2.0f;
+    static constexpr float TERRACE_STEP = 1.0f;
     static constexpr int   DUNGEON_CELL = 44;
 
     int m_seed = 1337;
@@ -325,7 +325,7 @@ struct WorldNoise {
         widthMult *= Lerp(1.0f, 0.62f, mountain);
         widthMult = (std::max)(widthMult, 0.30f);
 
-        const float waterWidth  = 0.045f * widthMult;
+        const float waterWidth  = 0.060f * widthMult;
         const float valleyWidth = waterWidth * (2.30f + flatness * 1.80f + bay * 1.40f);
 
         float centerStep = (std::min)(r / gradLen, 26.0f);
@@ -346,6 +346,10 @@ struct WorldNoise {
         float riverFactor = Saturate(1.0f - SmoothStep(0.55f, 1.55f, r / waterWidth));
 
         if (r < valleyWidth) {
+            // The whole valley shares the river's water level; the inner
+            // channel is forced below it.  This prevents dry bars from
+            // splitting the surface into disconnected blue strips.
+            waterHeight = (std::max)(waterHeight, surfaceY);
             const float waterT = r / waterWidth;
             float valleyTarget;
 
@@ -704,7 +708,29 @@ struct WorldNoise {
             bool plantable = at.height > static_cast<float>(SEA_LEVEL) + 2.0f &&
                              at.height < 86.0f &&
                              at.riverFactor < 0.12f &&
-                             at.slope < 0.72f;
+                             at.waterHeight <= at.height + 1.0f &&
+                             at.slope < 0.45f;
+            if (plantable) {
+                // Reject trees whose 7-wide crown would overhang a cliff.
+                // Floating leaf clusters were one of the worst visual bugs:
+                // keep the whole local cell within a couple of blocks of the
+                // anchor height before planting.
+                float minH = at.height;
+                float maxH = at.height;
+                const int probes[8][2] = {
+                    {-3, 0}, {3, 0}, {0, -3}, {0, 3},
+                    {-3, -3}, {3, -3}, {-3, 3}, {3, 3}
+                };
+                for (const auto& p : probes) {
+                    TerrainSample s = GetTerrainSample(
+                        static_cast<float>(ax + p[0]) + 0.5f,
+                        static_cast<float>(az + p[1]) + 0.5f);
+                    minH = (std::min)(minH, s.height);
+                    maxH = (std::max)(maxH, s.height);
+                    if (s.riverFactor > 0.10f) plantable = false;
+                }
+                if (maxH - minH > 2.5f) plantable = false;
+            }
             if (plantable) {
                 // Never grow a tree on top of a dungeon's surface entrance.
                 int gx = FloorDiv(ax, DUNGEON_CELL);
@@ -727,9 +753,9 @@ struct WorldNoise {
                 tree.anchorZ = az;
                 tree.baseY   = static_cast<int>(std::floor(at.height));
                 if (at.height > 64.0f || at.mountain > 0.30f)
-            tree.type = 1; // pine
-        else
-            tree.type = ((th % 100u) < 18u) ? 2 : 0; // 18% autumn broadleaf
+                    tree.type = 1; // pine
+                else
+                    tree.type = ((th % 100u) < 18u) ? 2 : 0; // autumn broadleaf
                 tree.height  = (tree.type != 1)
                                    ? 6 + static_cast<int>((th >> 18) % 4u)
                                    : 8 + static_cast<int>((th >> 18) % 5u);
@@ -829,10 +855,68 @@ struct WorldNoise {
     // Entrance eligibility is terrain-dependent, so it cannot live in the
     // room record (rooms are shared with every neighbouring column context).
     bool EntranceShaftAllowed(const DungeonRoom& room, const TerrainSample& ts) const {
-        if (ts.riverFactor > 0.05f) return false;
-        if (ts.height < SEA_LEVEL + 4.0f) return false;
-        if (ts.height < static_cast<float>(room.ceilY) + 5.0f) return false;
+        if (ts.riverFactor > 0.60f) return false;
+        if (ts.height < SEA_LEVEL - 2.0f) return false;
+        if (ts.height < static_cast<float>(room.ceilY) + 2.0f) return false;
         return true;
+    }
+
+    // Entrance eligibility belongs to the room, not to each perimeter column.
+    // The old per-column test rejected the stair ring's outer columns and left
+    // only a bare well.  Cache the shaft-centre terrain once per room cell.
+    bool EntranceShaftOk(const DungeonRoom& room, int& topY) const {
+        struct Entry { int cx = 0x7FFFFFFF; int cz = 0x7FFFFFFF; bool ok = false; int top = 0; };
+        static thread_local Entry cache[16];
+        uint32_t slot = ((static_cast<uint32_t>(room.cellX) * 73856093u) ^
+                         (static_cast<uint32_t>(room.cellZ) * 19349663u)) & 15u;
+        if (cache[slot].cx != room.cellX || cache[slot].cz != room.cellZ) {
+            TerrainSample ts = GetTerrainSample(
+                static_cast<float>(room.shaftX) + 0.5f,
+                static_cast<float>(room.shaftZ) + 0.5f);
+            cache[slot] = {room.cellX, room.cellZ,
+                           RoomSiteOk(room) && EntranceShaftAllowed(room, ts),
+                           static_cast<int>(std::floor(ts.height))};
+        }
+        topY = cache[slot].top;
+        return cache[slot].ok;
+    }
+
+    // A room is either fully buried or not built at all.  The old per-column
+    // test let half a room generate at a cliff edge, which left brick shells
+    // hanging in open air.  The cached site test samples the centre and four
+    // footprint corners once per cell.
+    bool RoomSiteOk(const DungeonRoom& room) const {
+        struct Entry { int cx = 0x7FFFFFFF; int cz = 0x7FFFFFFF; bool ok = false; };
+        static thread_local Entry cache[16];
+        uint32_t slot = ((static_cast<uint32_t>(room.cellX) * 73856093u) ^
+                         (static_cast<uint32_t>(room.cellZ) * 19349663u)) & 15u;
+        if (cache[slot].cx == room.cellX && cache[slot].cz == room.cellZ)
+            return cache[slot].ok;
+
+        auto sampleAt = [&](int x, int z) {
+            return GetTerrainSample(static_cast<float>(x) + 0.5f,
+                                    static_cast<float>(z) + 0.5f);
+        };
+        TerrainSample centre = sampleAt(room.centerX, room.centerZ);
+        bool ok = centre.height >= static_cast<float>(room.ceilY) + 5.0f &&
+                  centre.riverFactor < 0.07f;
+        if (ok) {
+            const int rx = room.halfX + 1;
+            const int rz = room.halfZ + 1;
+            const int sx[4] = {-1, 1, -1, 1};
+            const int sz[4] = {-1, -1, 1, 1};
+            for (int i = 0; i < 4; ++i) {
+                TerrainSample s = sampleAt(room.centerX + sx[i] * rx,
+                                           room.centerZ + sz[i] * rz);
+                if (s.height < static_cast<float>(room.ceilY) + 4.0f ||
+                    s.riverFactor > 0.07f) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        cache[slot] = {room.cellX, room.cellZ, ok};
+        return ok;
     }
 
     struct DungeonSample {
@@ -869,6 +953,11 @@ struct WorldNoise {
         if (wy < 3) return false;
         if (!DungeonNear(ctx, wx, wy, wz)) return false;
 
+        auto entranceOk = [&](const DungeonRoom& r) {
+            int top = 0;
+            return EntranceShaftOk(r, top);
+        };
+
         // Pass 1: entrance shafts, stair shafts and room shells.  We keep the
         // first shell instead of returning it, because a corridor belonging
         // to a *neighbouring* room may still need to carve a doorway through
@@ -878,11 +967,11 @@ struct WorldNoise {
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
 
-            if (room.entrance && EntranceShaftAllowed(room, ctx.terrain) &&
+            if (room.entrance && entranceOk(room) &&
                 SampleEntranceShaft(room, ctx, wx, wy, wz, out))
                 return true;
 
-            if (!IsDungeonSealed(room, ctx.terrain)) continue;
+            if (!RoomSiteOk(room)) continue;
 
             int boxMinX = room.cellX * DUNGEON_CELL - 2;
             int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
@@ -903,7 +992,7 @@ struct WorldNoise {
         // any shell/doorway in their lane.
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
-            if (!IsDungeonSealed(room, ctx.terrain)) continue;
+            if (!RoomSiteOk(room)) continue;
             int boxMinX = room.cellX * DUNGEON_CELL - 2;
             int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
             int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
@@ -913,15 +1002,27 @@ struct WorldNoise {
             if (SampleCorridor(room, ctx, wx, wy, wz, out)) return true;
         }
 
+        // Pass 3: entrance stairs.  They must win over the room ceiling/shell
+        // so the player can walk from the surface into the room.
+        for (int i = 0; i < ctx.roomCount; ++i) {
+            const DungeonRoom& room = ctx.rooms[i];
+            if (!room.entrance || !entranceOk(room)) continue;
+            if (SampleEntranceShaft(room, ctx, wx, wy, wz, out)) return true;
+        }
+
         if (haveShell) {
             out = shell;
             return true;
         }
 
-        // Pass 3: room interiors and props.
+        // Pass 4: room interiors and props, with the entrance stair taking
+        // precedence again so no interior detail can erase a tread.
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
-            if (!IsDungeonSealed(room, ctx.terrain)) continue;
+            if (!RoomSiteOk(room)) continue;
+            if (room.entrance && entranceOk(room) &&
+                SampleEntranceShaft(room, ctx, wx, wy, wz, out))
+                return true;
             if (SampleRoomDetails(room, wx, wy, wz, out)) return true;
         }
         return false;
@@ -1018,13 +1119,10 @@ struct WorldNoise {
 
     bool SampleEntranceShaft(const DungeonRoom& room, const ColumnContext& ctx,
                              int wx, int wy, int wz, DungeonSample& out) const {
-        const TerrainSample& ts = ctx.terrain;
-        if (ts.riverFactor > 0.05f) return false;
-        if (ts.height < SEA_LEVEL + 4.0f) return false;
-        if (ts.height < static_cast<float>(room.ceilY) + 5.0f) return false;
-
-        int topY = static_cast<int>(std::floor(ts.height));
-        if (wy < room.ceilY || wy > topY) return false;
+        (void)ctx;
+        int topY = 0;
+        if (!EntranceShaftOk(room, topY)) return false;
+        if (wy < room.floorY || wy > topY) return false;
 
         int sdx = wx - room.shaftX;
         int sdz = wz - room.shaftZ;
@@ -1046,20 +1144,47 @@ struct WorldNoise {
         if (adx > 2 || adz > 2) return false;
 
         out.active = true;
-        if (adx <= 1 && adz <= 1) {
-            // Completely open 3x3 well from the surface down to the room.
-            // (The old code dropped a decorative brick ledge into the shaft
-            // every third block, which made the entrance impossible to use
-            // without breaking blocks.)
+        if (sdx == 0 && sdz == 0) {
+            // Central well: open from the surface to the room floor.
             out.type = BlockType::Air;
             return true;
         }
 
-        // Sconces down the entrance shaft.
-        if ((wy % 7 == 0) && (Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0x5C0Eu) & 3u) == 0u)
-            out.type = BlockType::Brazier;
-        else
-            out.type = ShellBlock(wx, wy, wz);
+        // Outer ring: solid shaft wall with occasional sconces.  Without this
+        // the stair would float in an open cave and the shaft would leak light.
+        if (adx == 2 || adz == 2) {
+            if (wy % 6 == 0 &&
+                (Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0x5C0Eu) & 1u) == 0u)
+                out.type = BlockType::Brazier;
+            else
+                out.type = ShellBlock(wx, wy, wz);
+            return true;
+        }
+
+        // Helical stair ring from the room floor up to the surface.  This is
+        // the same 1-block-step pattern as the dungeon's descending shaft, so
+        // the entrance can be walked out of without breaking blocks.
+        int sector = 0;
+        if (!StairRingCell(sdx, sdz, sector)) {
+            out.type = BlockType::Air;
+            return true;
+        }
+        int base = room.floorY;
+        int phase = (wy - base) % 8;
+        if (phase < 0) phase += 8;
+        if (phase == sector) {
+            out.type = STAIR_TREAD;
+            return true;
+        }
+        if ((phase + 7) % 8 == sector) {
+            out.type = STAIR_HEADER;
+            return true;
+        }
+        if (wy == room.floorY && adx == 1 && adz == 1) {
+            out.type = BlockType::Cobblestone; // landing lip
+            return true;
+        }
+        out.type = BlockType::Air;
         return true;
     }
 
@@ -1379,7 +1504,17 @@ struct WorldNoise {
             return base;
         }
 
-        if (wy <= maxWaterY) return BlockType::Water;
+        if (wy <= maxWaterY) {
+            // Never float a water column over a cave breach.  The old pass
+            // trusted the column height even when the top block had been
+            // carved away, producing sheets of water in mid-air.
+            CaveHit support = ProbeCave(static_cast<float>(wx),
+                                        static_cast<float>(maxY),
+                                        static_cast<float>(wz), ctx.cave,
+                                        ts.height, ts.riverFactor);
+            if (support == CaveHit::Air) return BlockType::Air;
+            return BlockType::Water;
+        }
 
         // Forests grow above the terrain surface.  The tree anchor is cached
         // per 12x12 cell, and its crown never leaves that cell.
@@ -1391,13 +1526,13 @@ struct WorldNoise {
         // Dense grass tufts and sparse wildflowers on open grass.  These are
         // alpha-tested cross quads in the renderer, which is the single
         // biggest visual step toward Cube World's lush ground cover.
-        if (wy == maxY + 1 && ts.riverFactor < 0.10f) {
+        if (wy == maxY + 1 && maxWaterY <= maxY + 1 && ts.riverFactor < 0.10f) {
             BlockType below = SurfaceBlock(wx, maxY, wz, ts);
             if (below == BlockType::Grass) {
                 uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF10A9u);
                 uint32_t r = h % 100u;
-                if (r < 14u) return BlockType::GrassTuft;
-                if (r < 19u) return BlockType::Flower;
+                if (r < 9u) return BlockType::GrassTuft;
+                if (r < 14u) return BlockType::Flower;
             }
         }
         return BlockType::Air;
@@ -1440,20 +1575,10 @@ struct WorldNoise {
     float GetSurfaceHeight(float wx, float wz, float& outRiverFactor) const {
         TerrainSample sample = GetTerrainSample(wx, wz);
         outRiverFactor = sample.riverFactor;
-
-        int gx = FloorDiv(static_cast<int>(std::floor(wx)), DUNGEON_CELL);
-        int gz = FloorDiv(static_cast<int>(std::floor(wz)), DUNGEON_CELL);
-        for (int dz = -1; dz <= 1; ++dz) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                DungeonRoom room;
-                if (!GetRoom(gx + dx, gz + dz, room) || !room.entrance) continue;
-                if (!EntranceShaftAllowed(room, sample)) continue;
-                if (wx >= room.shaftX - 1 && wx <= room.shaftX + 1 &&
-                    wz >= room.shaftZ - 1 && wz <= room.shaftZ + 1) {
-                    return static_cast<float>(room.ceilY) - 1.0f;
-                }
-            }
-        }
+        // Always use the real terrain surface.  Returning the dungeon ceiling
+        // while inside an entrance made the game think the player was outside,
+        // producing bright sky fog and the "floating dungeon" look deep
+        // underground.
         return sample.height;
     }
 

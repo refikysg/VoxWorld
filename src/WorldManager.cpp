@@ -75,8 +75,20 @@ void WorldManager::Render(Renderer& renderer) {
     // Process completed meshes (GPU upload) - 8 uploads per frame for fast streaming
     ProcessCompletedMeshes(renderer, 8);
 
-    // Draw all loaded chunks
+    // Conservative culling: reject chunks well behind the camera.  A full
+    // plane frustum test was tried but the matrix handed to DirectXMath's
+    // BoundingFrustum rejected visible chunks; a dot-product test is safe and
+    // still saves all geometry behind the player.
+    const DirectX::XMFLOAT3 eye = renderer.GetCameraPosition();
+    const DirectX::XMFLOAT3 fwd = renderer.GetCameraForward();
     for (auto& [key, lc] : m_loadedChunks) {
+        const float cx = static_cast<float>(lc.chunk->GetChunkX() * CHUNK_SIZE_X) + 8.0f;
+        const float cz = static_cast<float>(lc.chunk->GetChunkZ() * CHUNK_SIZE_Z) + 8.0f;
+        const float dx = cx - eye.x;
+        const float dz = cz - eye.z;
+        const float behind = dx * fwd.x + dz * fwd.z;
+        const float side = dx * dx + dz * dz;
+        if (behind < -18.0f && side > 24.0f * 24.0f) continue;
         renderer.DrawChunk(lc.gpuData);
     }
 }

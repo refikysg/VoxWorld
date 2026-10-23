@@ -89,6 +89,12 @@ public:
     float GetTimeOfDay() const { return m_timeOfDay; }
     void  SetDayLength(float seconds) { m_dayLength = (std::max)(seconds, 30.0f); }
 
+    DirectX::XMMATRIX GetViewProjection() const {
+        return DirectX::XMLoadFloat4x4(&m_viewProj);
+    }
+    DirectX::XMFLOAT3 GetCameraPosition() const { return m_cameraPos; }
+    DirectX::XMFLOAT3 GetCameraForward() const { return m_cameraForward; }
+
     int GetWidth()  const { return m_width; }
     int GetHeight() const { return m_height; }
     void Resize(int width, int height);
@@ -112,6 +118,9 @@ private:
     int m_width  = 0;
     int m_height = 0;
     float m_time = 0.0f;
+    DirectX::XMFLOAT4X4 m_viewProj{};
+    DirectX::XMFLOAT3 m_cameraPos{};
+    DirectX::XMFLOAT3 m_cameraForward{};
     float m_timeOfDay = 9.0f;      // start mid-morning
     float m_dayLength = 600.0f;    // 10 real minutes per in-game day
 

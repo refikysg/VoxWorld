@@ -148,6 +148,12 @@ float4 main(PSInput input) : SV_TARGET {
     }
 
     // ---- Solid terrain ----------------------------------------------------
+    // Grassy terrace risers are only one block tall and would otherwise
+    // read as dark triangular shards.  Light their side pixels like the top
+    // surface while keeping the side texture.
+    if (abs(input.texId - 2.0) < 0.1) {
+        norm = float3(0.0, 1.0, 0.0);
+    }
     float ndotl = max(dot(norm, sunDir), 0.0);
     float skyExposure = saturate(norm.y * 0.5 + 0.5);
     float3 ambient = lerp(groundColor, skyColor, skyExposure) * ambientStrength;
@@ -800,11 +806,14 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     XMMATRIX proj = camera.GetProjectionMatrix(aspect);
     XMMATRIX viewProj = view * proj;
     XMMATRIX invViewProj = XMMatrixInverse(nullptr, viewProj);
+    XMStoreFloat4x4(&m_viewProj, viewProj);
 
     XMFLOAT3 camPos  = camera.GetPosition();
     XMFLOAT3 forward = camera.GetForwardVector();
     XMFLOAT3 right   = camera.GetRightVector();
     XMFLOAT3 up      = camera.GetUpVector();
+    m_cameraPos = camPos;
+    m_cameraForward = forward;
 
     // ---- Time of day -----------------------------------------------------
     // Sun path: rises in the east at 06:00, peaks at noon and sets at 18:00.

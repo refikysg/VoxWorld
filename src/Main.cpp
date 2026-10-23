@@ -25,6 +25,74 @@ static bool          g_running      = true;
 static bool          g_focused      = true;
 static bool          g_freezeCamera = false;
 
+static HWND          g_hwnd         = nullptr;
+static bool          g_consoleOpen  = false;
+static std::wstring  g_consoleInput;
+static bool          g_tourAuto     = false;
+static int           g_tourIndex    = 0;
+static float         g_tourTimer    = 0.0f;
+static bool          g_saveShot     = false;
+
+struct TourStop {
+    const wchar_t* name;
+    float x, y, z;
+    float yaw, pitch;
+    float hour;
+};
+
+// Curated locations for the in-game QA tour.  F6 cycles these, F8 captures
+// the whole list automatically.
+static const TourStop kTourStops[] = {
+    {L"forest",     0.0f,   80.0f,   40.0f, 180.0f,  25.0f, 10.0f},
+    {L"autumn",  -1021.0f, 117.0f, -931.0f, 200.0f,  20.0f, 15.0f},
+    {L"lake",     121.0f,   86.0f, -134.0f, 180.0f,  30.0f, 10.0f},
+    {L"cave",      30.0f,   39.5f,  -75.0f, 270.0f,  -5.0f, 12.0f},
+    {L"dungeon",   14.5f,   32.5f, -276.5f, 225.0f,  -6.0f, 10.0f},
+    {L"corridor",  26.0f,   32.5f, -280.0f,  90.0f,   0.0f, 10.0f},
+    {L"sunset",     0.0f,   80.0f,   40.0f, 180.0f,  10.0f, 17.8f},
+    {L"night",      0.0f,   80.0f,   40.0f, 180.0f,  10.0f, 22.0f},
+};
+static constexpr int kTourStopCount =
+    static_cast<int>(sizeof(kTourStops) / sizeof(kTourStops[0]));
+
+static void UpdateConsoleTitle() {
+    if (!g_hwnd) return;
+    if (!g_consoleOpen) {
+        SetWindowTextW(g_hwnd, L"VoxWorld");
+        return;
+    }
+    std::wstring title = L"VoxWorld | /tp ";
+    title += g_consoleInput;
+    SetWindowTextW(g_hwnd, title.c_str());
+}
+
+static void ApplyTourStop(int index) {
+    if (!g_camera || !g_renderer) return;
+    index = ((index % kTourStopCount) + kTourStopCount) % kTourStopCount;
+    g_tourIndex = index;
+    const TourStop& s = kTourStops[index];
+    g_camera->SetPosition({s.x, s.y, s.z});
+    g_camera->SetOrientation(DirectX::XMConvertToRadians(s.yaw),
+                             DirectX::XMConvertToRadians(s.pitch));
+    g_renderer->SetTimeOfDay(s.hour);
+    g_freezeCamera = true;
+}
+
+static void ParseTeleportConsole() {
+    std::wstring text = g_consoleInput;
+    size_t tp = text.find(L"/tp");
+    if (tp != std::wstring::npos) text = text.substr(tp + 3);
+    for (wchar_t& c : text) if (c == L',') c = L' ';
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    if (swscanf_s(text.c_str(), L"%f %f %f", &x, &y, &z) == 3 && g_camera) {
+        g_camera->SetPosition({x, y, z});
+        g_freezeCamera = true;
+    }
+    g_consoleOpen = false;
+    g_consoleInput.clear();
+    UpdateConsoleTitle();
+}
+
 static constexpr int WINDOW_WIDTH  = 1600;
 static constexpr int WINDOW_HEIGHT = 900;
 
@@ -37,11 +105,56 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE) {
+            if (g_consoleOpen) {
+                g_consoleOpen = false;
+                g_consoleInput.clear();
+                UpdateConsoleTitle();
+                return 0;
+            }
             PostQuitMessage(0);
             g_running = false;
             return 0;
         }
+        if (wParam == VK_F1) {
+            g_consoleOpen = !g_consoleOpen;
+            g_consoleInput.clear();
+            UpdateConsoleTitle();
+            return 0;
+        }
+        if (wParam == VK_F2) {
+            g_freezeCamera = !g_freezeCamera;
+            return 0;
+        }
+        if (wParam == VK_F6) {
+            ApplyTourStop(g_tourIndex + 1);
+            return 0;
+        }
+        if (wParam == VK_F7) {
+            g_saveShot = true;
+            return 0;
+        }
+        if (wParam == VK_F8) {
+            g_tourAuto = !g_tourAuto;
+            g_tourTimer = 0.0f;
+            if (g_tourAuto) ApplyTourStop(0);
+            return 0;
+        }
         if (g_camera) g_camera->SetKeyState(static_cast<int>(wParam), true);
+        return 0;
+
+    case WM_CHAR:
+        if (g_consoleOpen) {
+            if (wParam == VK_RETURN) {
+                ParseTeleportConsole();
+            } else if (wParam == VK_BACK) {
+                if (!g_consoleInput.empty()) g_consoleInput.pop_back();
+                UpdateConsoleTitle();
+            } else if (wParam >= 32 && wParam < 127) {
+                g_consoleInput.push_back(static_cast<wchar_t>(wParam));
+                UpdateConsoleTitle();
+            }
+            return 0;
+        }
         return 0;
 
     case WM_KEYUP:
@@ -105,6 +218,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         rc.right - rc.left, rc.bottom - rc.top,
         nullptr, nullptr, hInstance, nullptr);
 
+    g_hwnd = hwnd;
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
 
@@ -135,6 +249,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     //   VoxWorld.exe --pos=x,y,z --look=yawDegrees,pitchDegrees --time=hours
     //   VoxWorld.exe --shot=file.bmp --shotframes=500 --freeze
     float startHour = 9.0f;
+    bool startTour = false;
     std::wstring shotPath;
     int shotFrame = 500;
     if (lpCmdLine) {
@@ -168,7 +283,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         }
         // Screenshot/QA mode: keep the camera exactly where --pos put it even
         // if a movement key is held or input focus changes.
-        if (wcsstr(lpCmdLine, L"--freeze") || !shotPath.empty()) g_freezeCamera = true;
+        if (wcsstr(lpCmdLine, L"--tour")) startTour = true;
+        if (wcsstr(lpCmdLine, L"--freeze") || !shotPath.empty() || startTour)
+            g_freezeCamera = true;
     }
 
     Renderer renderer;
@@ -181,10 +298,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     WorldManager worldManager(renderer, 14);
     g_worldManager = &worldManager;
     renderer.SetTimeOfDay(startHour);
+    if (startTour) {
+        g_tourAuto = true;
+        ApplyTourStop(0);
+        g_tourTimer = 0.0f;
+    }
 
     // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
     // This makes newly loading chunks completely invisible as they pop into existence
-    renderer.SetFog(165.0f, 240.0f, DirectX::XMFLOAT4(0.45f, 0.68f, 0.92f, 1.0f));
+    renderer.SetFog(130.0f, 205.0f, DirectX::XMFLOAT4(0.55f, 0.74f, 0.94f, 1.0f));
 
     // Timing
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -240,10 +362,33 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             shotSaved = renderer.SaveScreenshot(shotPath);
         }
 
+        // Manual QA screenshot (F7) and automated multi-biome tour (F8/--tour).
+        if (g_saveShot) {
+            renderer.SaveScreenshot(L"manual_shot.bmp");
+            g_saveShot = false;
+        }
+        if (g_tourAuto) {
+            g_tourTimer += dt;
+            if (g_tourTimer > 1.6f &&
+                worldManager.GetPendingCount() == 0 &&
+                worldManager.GetLoadedChunkCount() > 400) {
+                wchar_t fname[96];
+                swprintf_s(fname, L"tour_%02d_%s.bmp", g_tourIndex,
+                           kTourStops[g_tourIndex].name);
+                renderer.SaveScreenshot(fname);
+                if (g_tourIndex + 1 >= kTourStopCount) {
+                    g_tourAuto = false;
+                    g_running = false;
+                } else {
+                    ApplyTourStop(g_tourIndex + 1);
+                    g_tourTimer = 0.0f;
+                }
+            }
+        }
+
         renderer.EndFrame();
 
-        if (shotAttempted) {
-            g_running = false;
+        if (shotAttempted || !g_running) {
             break;
         }
 
@@ -260,7 +405,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
                << static_cast<int>(std::floor(p.y)) << L","
                << static_cast<int>(std::floor(p.z))
                << L" | U:" << (renderer.IsUnderground() ? 1 : 0);
-            SetWindowText(hwnd, ss.str().c_str());
+            if (!g_consoleOpen) SetWindowText(hwnd, ss.str().c_str());
             frameCount = 0;
             fpsTimer -= 1.0f;
         }

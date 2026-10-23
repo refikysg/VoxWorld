@@ -13,6 +13,8 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with **Dir
 | Lit dungeon halls and corridors | Sunset and moonlit nights |
 | ![Dungeon room](docs/dungeon-room.png) | ![Sunset](docs/sunset.png) |
 | ![Dungeon corridor](docs/dungeon-corridor.png) | ![Night](docs/night.png) |
+| **Walkable dungeon entrance** | |
+| ![Dungeon entrance](docs/entrance.png) | |
 
 ### Art direction
 
@@ -36,7 +38,7 @@ No Cube World or Veloren art files are copied into this repository. All block te
   - **Green, autumn-orange and dark-pine forests** with large layered canopies, plus small Cube World-style white crosshair.
   - Blocky procedural cloud cover, saturated sky palette and warm sunset / moonlit night timing.
 - **Cube World Style Landscape:**
-  - Flat two-block plateaus separated by crisp, grassy-lipped risers, so the terrain reads as deliberate terraces instead of a noisy heightfield.
+  - Flat one-block plateaus with grassy-lipped risers, so every vertical step matches standard movement physics.
   - Broad, rolling plains, wide river valleys, rounded ridges and snow-capped mountains.
   - Per-face surface materials: grass tops and lips, earthy undersides, exposed stone on steep slopes, snowy caps with rocky flanks.
   - **Overworld forests:** deterministic broadleaf, autumn and pine trees, plus alpha-tested grass tufts and wildflowers. Tree crowns never cross their 12x12 cell, so generation stays seamless and cheap.
@@ -64,8 +66,8 @@ No Cube World or Veloren art files are copied into this repository. All block te
   - **L-shaped corridors** with a shared connector at each cell boundary, so rooms connect even when their centres are offset. Corridors are 4 blocks high with a 3-wide lane.
   - Doorways are carved through the room shell after the shell is built, so every junction is actually open.
   - Vertical stair shafts (3x3 helical steps in exact 1-block steps) connect rooms to the deep cave layer, with an open hole through the room floor slab.
-  - There is no block breaking or placing: every dungeon path is designed for walking only (no jumping required), and surface entrance shafts are open from the surface down to the room.
-  - Every 2x2 district with at least one room designates one room for a surface entrance shaft, including lower-level rooms. Entrances have brick rims and sconces; coastal shafts are skipped to avoid flooding.
+  - There is no block breaking or placing: every dungeon path is designed for walking only (no jumping required), and entrance shafts contain a walkable spiral stair from the surface down to the room.
+  - Every 2x2 district with at least one room designates one room for a surface entrance shaft, including lower-level rooms. Entrances have brick rims, wall sconces and a walkable spiral stair; only waterlogged sites are skipped.
   - Inset glowing braziers, crystals and mushrooms are rendered as small fixtures instead of full glowing blocks.
 - **Rich Lighting:**
   - Fullscreen procedural sky with a gradient dome, sun disc, atmospheric glow, drifting procedural clouds, stars and a moon, all ACES tone mapped.
@@ -116,12 +118,28 @@ Additional QA helpers:
 | `--freeze` | Ignore movement input so the camera stays at `--pos` |
 | `--shot=file.bmp` | Save the rendered frame to a BMP and exit |
 | `--shotframes=320` | Number of frames to render before saving (default 500) |
+| `--tour` | Warp through eight curated locations, saving `tour_XX_<name>.bmp`, then exit |
 
 Example deterministic screenshot:
 
 ```powershell
 .\build\Release\VoxWorld.exe --pos=30,39.5,-75 --look=270,-5 --time=12 --shot=cave.bmp
+.\build\Release\VoxWorld.exe --tour
 ```
+
+### In-game QA controls
+
+| Key | Action |
+|-----|--------|
+| `F1` | Toggle the `/tp x y z` console (input is shown in the window title) |
+| `F2` | Toggle camera freeze (useful after teleporting for screenshots) |
+| `F6` | Warp to the next curated tour location |
+| `F7` | Save `manual_shot.bmp` immediately |
+| `F8` | Start/stop the automatic eight-stop screenshot tour |
+
+The console accepts `/tp 100 80 -40`, `100,80,-40`, or `100 80 -40`.  The
+camera is frozen after a teleport so the view remains stable while chunks
+stream in.
 
 ### World audit tool
 
@@ -174,11 +192,15 @@ VoxWorld/
 - **River width/depth:** local relief is measured from the smooth (un-terraced) landscape. Flat ground widens the channel and floodplain; steep ground narrows it into a rocky gorge; high altitude reduces it to an alpine stream.
 - **Dungeon layout:** each 44x44 cell has a 62% chance of a room. Cells are grouped into 2x2 districts that share a floor depth. Rooms are only sealed if there is enough rock above them; otherwise they are skipped locally to avoid breaking the surface.
 - **Dungeon corridors:** each room carves a straight run from its wall to the cell boundary, plus a shared connector at that boundary. The connector spans the offset between the two rooms' centre lines, forming an L-shaped path. Corridors are resolved after room shells, so a neighbouring room's corridor can cut a real doorway through a wall.
-- **Dungeon access:** every room has a helical stair shaft down to the deep caves. Each 2x2 district also picks one existing room for a lined surface entrance shaft (lower levels included), complete with a brick/cobble rim, and the central 3x3 column is open from the surface down to the room. Coastal shafts are skipped to avoid flooding.
+- **Dungeon access:** every room has a helical stair shaft down to the deep caves. Each 2x2 district also picks one existing room for a lined surface entrance shaft (lower levels included), complete with a brick/cobble rim and a walkable spiral stair. The central 3x3 well stays open; the stair ring is carved on its perimeter.
 - **Cave biomes:** `caveBiomeNoise` selects the ecology while depth gates it. Mossy grottoes sit near the surface, mushroom forests in the middle, crystal vaults deeper and ember chambers at the bottom. Props are only placed on actual cave-floor cells (a solid block below) and never within eight blocks of the surface.
 - **Cave access:** cave tunnels may breach the surface wherever they come close to it and the entrance-noise field is positive. This is localized to noise peaks so it creates cave mouths instead of open-pit chasms.
 - **Caves + dungeons:** dungeon bricks are resolved before cave carving, so caves cannot erode dungeon walls. Corridor lanes are resolved before shells, so doorways and junctions stay open.
-- **Terracing:** `terraced` snaps the landscape to flat two-block plateaus, and the final height is snapped again after river carving. The second snap is what removes isolated one-block risers on river banks.
+- **Water integrity:** a water column is only emitted when its supporting terrain top is solid; top faces are always drawn and side faces only bridge a step down into another water column. This removes both free-floating sheets and blue walls against beaches.
+- **Trees:** a tree is rejected unless its whole 12x12 cell is within 2.5 blocks of the anchor height, so crowns cannot float over cliffs. Leaves are always connected to a trunk.
+- **Dungeons:** rooms are only built when the centre and four footprint corners are buried. Entrance eligibility is cached per room (not per perimeter column), and the perimeter stair ring is carved from the room floor to the surface.
+- **Streaming:** distance fog ends at 205 blocks, before the 224-block chunk boundary, and chunks well behind the camera are skipped with a dot-product test.
+- **Terracing:** `terraced` snaps the landscape to flat one-block plateaus, and the final height is snapped again after river carving. Vertical changes therefore default to a single block, matching movement physics.
 
 ---
 

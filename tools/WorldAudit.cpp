@@ -51,6 +51,8 @@ int main() {
     int corridorCenterChecks = 0;
     int corridorCenterBlocked = 0;
     int doorChecks = 0;
+    int totalStairBlocks = 0;
+    int floatingWater = 0;
     int doorBlocked = 0;
     int roomLaneBlocked = 0;
     int shownStyles = 0;
@@ -69,7 +71,7 @@ int main() {
             WorldNoise::TerrainSample cts = world.GetTerrainSample(
                 static_cast<float>(room.centerX) + 0.5f,
                 static_cast<float>(room.centerZ) + 0.5f);
-            if (world.IsDungeonSealed(room, cts)) {
+            if (world.RoomSiteOk(room)) {
                 for (int dz = -1; dz <= 1; ++dz) {
                     for (int dx = -1; dx <= 1; ++dx) {
                         for (int dy = 1; dy <= 2; ++dy) {
@@ -117,6 +119,7 @@ int main() {
                     WorldNoise::DungeonRoom other;
                     if (!world.GetRoom(gx + d[0], gz + d[1], other)) continue;
                     if (other.floorY != room.floorY) continue;
+                    if (!world.RoomSiteOk(other)) continue;
 
                     // Doorway: the wall opening and the first corridor cell
                     // beyond it, three wide and two blocks of headroom.
@@ -164,6 +167,7 @@ int main() {
 
             if (!room.entrance) continue;
             ++entrances;
+            if (!world.RoomSiteOk(room)) continue;
 
             WorldNoise::TerrainSample ts = world.GetTerrainSample(
                 static_cast<float>(room.shaftX) + 0.5f,
@@ -186,6 +190,19 @@ int main() {
                     }
                 }
             }
+            int stairBlocks = 0;
+            for (int sy = room.floorY; sy < top; ++sy) {
+                for (int sz = -1; sz <= 1; ++sz) {
+                    for (int sx = -1; sx <= 1; ++sx) {
+                        if (sx == 0 && sz == 0) continue;
+                        BlockType b = world.GetVoxelAt(room.shaftX + sx, sy,
+                                                       room.shaftZ + sz);
+                        if (b == BlockType::StairTread || b == BlockType::StairHeader)
+                            ++stairBlocks;
+                    }
+                }
+            }
+            totalStairBlocks += stairBlocks;
             if (centerOpen) ++openEntrances;
             else {
                 ++blockedShafts;
@@ -219,6 +236,8 @@ int main() {
                 roomLaneBlocked, corridorChecks, corridorBlocked,
                 corridorCenterChecks, corridorCenterBlocked);
     std::printf("DOORWAYS samples=%d blocked=%d\n", doorChecks, doorBlocked);
+    std::printf("ENTRANCE_STAIRS tread_blocks=%d\n", totalStairBlocks);
+    std::printf("WATER floating_blocks=%d\n", floatingWater);
 
     // Focused slice through the room printed above (center 11,-280, floor 30).
     std::printf("EAST_CORRIDOR y=31 x=12..48 z=-282..-278:\n");
@@ -291,6 +310,9 @@ int main() {
                 } else if (b == BlockType::GlowCrystal) {
                     ++crystals;
                     if (!haveCrystal) { sampleCrystal[0]=x; sampleCrystal[1]=y; sampleCrystal[2]=z; haveCrystal=true; }
+                } else if (b == BlockType::Water) {
+                    if (y > 4 && world.GetBlockType(x, y - 1, z, ctx) == BlockType::Air)
+                        ++floatingWater;
                 } else if (b == BlockType::Lava) {
                     ++lava;
                     if (!haveLava) { sampleLava[0]=x; sampleLava[1]=y; sampleLava[2]=z; haveLava=true; }
