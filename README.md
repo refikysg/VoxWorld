@@ -14,16 +14,32 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with **Dir
 | ![Dungeon room](docs/dungeon-room.png) | ![Sunset](docs/sunset.png) |
 | ![Dungeon corridor](docs/dungeon-corridor.png) | ![Night](docs/night.png) |
 
+### Art direction
+
+The visual target is Cube World's saturated, readable voxel fantasy: warm autumn trees, dense grass and flower cover, 16x16 pixel-art block detail, chunky white clouds, glowing underground biomes and torch-lit sandstone dungeons. References used for direction only:
+
+- [Cube World Wiki](https://cubeworld.fandom.com/wiki/Cube_World_Wiki)
+- [Cube World gallery](https://cubeworld.fandom.com/wiki/Cube_World#Gallery)
+- [Cube World screenshot category](https://cubeworld.fandom.com/wiki/Category:Screenshots)
+- [Wollay's development blog](https://wollay.com)
+
+No Cube World or Veloren art files are copied into this repository. All block textures, foliage sprites and the crosshair are generated procedurally in code (or drawn as simple geometry), so the project stays self-contained and safe to redistribute.
+
 ---
 
 ## Features
 
 - **Infinite Procedural World:** Chunk-based architecture (16 x 256 x 16 voxels) streamed around the player, with deterministic generation so chunks agree perfectly at their seams.
+- **Cube World-Inspired Art Pass:**
+  - A procedural **20-layer 16x16 texture array** supplies per-block pixel-art detail for grass, dirt, stone, sand, wood, leaves, brick, moss and more. No external texture files are needed.
+  - Alpha-tested **grass tufts and wildflowers** as crossed quads, with dense ground cover and biome-driven grass colour patches.
+  - **Green, autumn-orange and dark-pine forests** with large layered canopies, plus small Cube World-style white crosshair.
+  - Blocky procedural cloud cover, saturated sky palette and warm sunset / moonlit night timing.
 - **Cube World Style Landscape:**
   - Flat two-block plateaus separated by crisp, grassy-lipped risers, so the terrain reads as deliberate terraces instead of a noisy heightfield.
   - Broad, rolling plains, wide river valleys, rounded ridges and snow-capped mountains.
   - Per-face surface materials: grass tops and lips, earthy undersides, exposed stone on steep slopes, snowy caps with rocky flanks.
-  - **Overworld forests:** deterministic broadleaf and pine trees, plus sparse wildflowers. Tree crowns never cross their 12x12 cell, so generation stays seamless and cheap.
+  - **Overworld forests:** deterministic broadleaf, autumn and pine trees, plus alpha-tested grass tufts and wildflowers. Tree crowns never cross their 12x12 cell, so generation stays seamless and cheap.
 - **Landscape-Adaptive Rivers:**
   - Long, winding river networks carved from a warped zero-contour noise field.
   - Water surfaces are derived from the nearest **centreline** terrain height, so each cross-section is level and connected instead of stepping between per-column heights.
@@ -130,11 +146,13 @@ VoxWorld/
 |-- LICENSE                     # MIT License
 |-- README.md                   # Project documentation
 |-- .gitignore                  # Git ignore rules
+|-- docs/                       # Rendered screenshots used by this README
 |-- shaders/
-|   |-- VertexShader.hlsl       # Terrain vertex shader (pos, normal, color, AO, skylight, material)
-|   |-- PixelShader.hlsl        # Terrain pixel shader (sun/moon, sky, AO, point lights, water, fog)
+|   |-- VertexShader.hlsl       # Terrain vertex shader (pos, normal, colour, AO, sky, material, UV)
+|   |-- PixelShader.hlsl        # Terrain pixel shader (textures, sun/moon, AO, lights, water, fog)
 |   |-- SkyVertexShader.hlsl    # Fullscreen sky triangle vertex shader
-|   `-- SkyPixelShader.hlsl     # Sky gradient, sun/moon, clouds and stars
+|   |-- SkyPixelShader.hlsl     # Sky gradient, sun/moon, clouds and stars
+|   `-- CrosshairPixelShader.hlsl # Screen-space Cube World-style crosshair
 |-- tools/
 |   `-- WorldAudit.cpp          # Headless generator audit (entrances, walkability, cave biomes)
 `-- src/

@@ -26,7 +26,12 @@ struct PSInput {
     float  ao       : TEXCOORD1;
     float  skylight : TEXCOORD2;
     float  material : TEXCOORD3;
+    float  texId    : TEXCOORD4;
+    float2 uv       : TEXCOORD5;
 };
+
+Texture2DArray blockTex : register(t0);
+SamplerState blockSampler : register(s0);
 
 float3 ACESFilm(float3 x) {
     // Narkowicz ACES approximation: keeps highlights under control and gives
@@ -74,6 +79,8 @@ float4 main(PSInput input) : SV_TARGET {
 
         float shimmer = sin(q.x * 0.90 + q.y * 1.10 + time * 1.2) * 0.5 + 0.5;
         water += float3(0.012, 0.020, 0.032) * shimmer * (1.0 - 0.6 * night);
+        float wave = sin(wp.x * 0.34 + time * 0.65) * sin(wp.y * 0.41 - time * 0.48);
+        water += float3(0.020, 0.045, 0.060) * wave * sky * (1.0 - 0.55 * night);
 
         float3 r    = reflect(-sunDir, float3(0.0, 1.0, 0.0));
         float  spec = pow(saturate(dot(r, toEye)), 90.0);
@@ -108,11 +115,11 @@ float4 main(PSInput input) : SV_TARGET {
 
     // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
     // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.165, 0.180, 0.205) * (1.0 - skylightFactor);
+    float3 caveAmbient = float3(0.105, 0.115, 0.135) * (1.0 - skylightFactor);
     // Underground, add a little local stone visibility so dungeon shapes and
     // brickwork remain readable away from the warm brazier pools.  Neutral
     // grey rather than blue keeps the stone from reading as underwater.
-    caveAmbient *= (1.0 + padding * 0.85);
+    caveAmbient *= (1.0 + padding * 0.65);
 
     // Ambient sky light is hemispheric: do not multiply it by the harsh
     // directional face shade, or every wall facing away from the sun turns
@@ -136,5 +143,8 @@ float4 main(PSInput input) : SV_TARGET {
         total += lightColor[i].rgb * lightColor[i].a * atten * ndl * flicker * input.ao;
     }
 
-    return float4(Finish(input.color * total, input.worldPos), 1.0);
+    float4 tex = blockTex.Sample(blockSampler, float3(input.uv, input.texId));
+    clip(tex.a - 0.45);
+    float3 albedo = input.color * tex.rgb * 1.16;
+    return float4(Finish(albedo * total, input.worldPos), 1.0);
 }

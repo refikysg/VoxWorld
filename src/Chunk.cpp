@@ -32,6 +32,45 @@ static constexpr int FACE_DIR[6][3] = {
     { 0, 0, 1}, { 0, 0,-1},
 };
 
+// Slice in the procedural block-texture array.  The shader multiplies the
+// sampled detail by the per-block vertex colour, so one texture works with
+// every biome tint.
+static float BlockTexId(BlockType type, int face) {
+    switch (type) {
+        case BlockType::Grass:
+            if (face == 2) return 1.0f;   // top
+            if (face == 3) return 3.0f;   // underside -> dirt
+            return 2.0f;                  // side
+        case BlockType::Dirt:         return 3.0f;
+        case BlockType::Stone:        return 4.0f;
+        case BlockType::DeepStone:    return 5.0f;
+        case BlockType::Sand:         return 6.0f;
+        case BlockType::Gravel:       return 7.0f;
+        case BlockType::Snow:         return 8.0f;
+        case BlockType::Cobblestone:  return 9.0f;
+        case BlockType::DungeonBrick: return 10.0f;
+        case BlockType::MossyBrick:   return 11.0f;
+        case BlockType::MossStone:    return 12.0f;
+        case BlockType::Wood:         return 13.0f;
+        case BlockType::Leaves:       return 14.0f;
+        case BlockType::AutumnLeaves: return 14.0f;
+        case BlockType::PineLeaves:   return 15.0f;
+        case BlockType::MossCarpet:   return 16.0f;
+        case BlockType::GlowCrystal:  return 17.0f;
+        case BlockType::Flower:       return 18.0f;
+        case BlockType::GrassTuft:    return 19.0f;
+        case BlockType::StairTread:   return 4.0f;
+        default:                      return 0.0f; // flat white / emissive
+    }
+}
+
+static DirectX::XMFLOAT2 FaceUV(int face, int v) {
+    const float* p = FACE_VERTS[face][v];
+    if (face == 2 || face == 3) return {p[0], p[2]};          // top / bottom
+    if (face == 0 || face == 1) return {p[2], 1.0f - p[1]};   // east / west
+    return {p[0], 1.0f - p[1]};                                // north / south
+}
+
 // Ambient occlusion neighbor voxel offsets for each face (6) and vertex (4):
 // {side1, side2, corner}
 static constexpr int AO_NEIGHBORS[6][4][3][3] = {
@@ -126,7 +165,8 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                     // into pitch-black columns.  The height map tracks the
                     // opaque landscape only.
                     if (block != BlockType::Wood && block != BlockType::Leaves &&
-                        block != BlockType::PineLeaves) {
+                        block != BlockType::PineLeaves && block != BlockType::AutumnLeaves &&
+                        !IsDecoration(block)) {
                         highestSolid = (std::max)(highestSolid, y);
                     }
                 }
@@ -153,7 +193,8 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     // the room instead of full-size glowing blocks.
     auto addInsetBox = [&](float cx, float cy, float cz,
                            float sx, float sy, float sz,
-                           XMFLOAT3 color, float material, float skylight) {
+                           XMFLOAT3 color, float material, float skylight,
+                           float texId) {
         for (int face = 0; face < 6; ++face) {
             uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
             for (int v = 0; v < 4; ++v) {
@@ -169,6 +210,8 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 vert.ao       = 1.0f;
                 vert.skylight = skylight;
                 vert.material = material;
+                vert.texId    = texId;
+                vert.uv       = FaceUV(face, v);
                 mesh.vertices.push_back(vert);
             }
             mesh.indices.push_back(baseIdx + 0);
@@ -178,6 +221,49 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
             mesh.indices.push_back(baseIdx + 2);
             mesh.indices.push_back(baseIdx + 3);
         }
+    };
+
+    // Two crossed, alpha-tested quads.  Used for grass tufts and flowers;
+    // both faces are emitted so the player can walk around them.
+    auto addCross = [&](float cx, float cy, float cz, float width, float height,
+                        float texId, XMFLOAT3 color, float skylight) {
+        auto plane = [&](float ax, float az, float bx, float bz) {
+            XMFLOAT3 p[4] = {
+                {cx + ax, cy,       cz + az},
+                {cx + bx, cy,       cz + bz},
+                {cx + bx, cy + height, cz + bz},
+                {cx + ax, cy + height, cz + az}
+            };
+            XMFLOAT2 uvs[4] = {{0,0}, {1,0}, {1,1}, {0,1}};
+            uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
+            for (int v = 0; v < 4; ++v) {
+                Vertex vert;
+                vert.position = p[v];
+                vert.normal   = {0.0f, 1.0f, 0.0f};
+                vert.color    = color;
+                vert.ao       = 1.0f;
+                vert.skylight = skylight;
+                vert.material = 0.0f;
+                vert.texId    = texId;
+                vert.uv       = uvs[v];
+                mesh.vertices.push_back(vert);
+            }
+            mesh.indices.push_back(baseIdx + 0);
+            mesh.indices.push_back(baseIdx + 1);
+            mesh.indices.push_back(baseIdx + 2);
+            mesh.indices.push_back(baseIdx + 0);
+            mesh.indices.push_back(baseIdx + 2);
+            mesh.indices.push_back(baseIdx + 3);
+            // Back facing copy.
+            mesh.indices.push_back(baseIdx + 0);
+            mesh.indices.push_back(baseIdx + 2);
+            mesh.indices.push_back(baseIdx + 1);
+            mesh.indices.push_back(baseIdx + 0);
+            mesh.indices.push_back(baseIdx + 3);
+            mesh.indices.push_back(baseIdx + 2);
+        };
+        plane(-width * 0.5f, -width * 0.5f, width * 0.5f, width * 0.5f);
+        plane( width * 0.5f, -width * 0.5f, -width * 0.5f, width * 0.5f);
     };
 
     for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
@@ -200,7 +286,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     float size = (block == BlockType::GlowCrystal) ? 0.42f : 0.34f;
                     addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.5f,
                                 worldZBase + z + 0.5f, size, size, size,
-                                baseColor, 2.0f, 0.5f);
+                                baseColor, 2.0f, 0.5f, 0.0f);
                     continue;
                 }
 
@@ -217,15 +303,15 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     addInsetBox(worldXBase + x + 0.5f + leanX,
                                 static_cast<float>(y) + 0.30f,
                                 worldZBase + z + 0.5f + leanZ,
-                                0.11f, 0.60f, 0.11f, stemColor, 0.0f, 0.25f);
+                                0.11f, 0.60f, 0.11f, stemColor, 0.0f, 0.25f, 0.0f);
                     addInsetBox(worldXBase + x + 0.5f + leanX,
                                 static_cast<float>(y) + 0.68f,
                                 worldZBase + z + 0.5f + leanZ,
-                                0.58f, 0.20f, 0.58f, baseColor, 2.0f, 0.25f);
+                                0.58f, 0.20f, 0.58f, baseColor, 2.0f, 0.25f, 0.0f);
                     addInsetBox(worldXBase + x + 0.5f + leanX,
                                 static_cast<float>(y) + 0.83f,
                                 worldZBase + z + 0.5f + leanZ,
-                                0.38f, 0.16f, 0.38f, baseColor, 2.0f, 0.25f);
+                                0.38f, 0.16f, 0.38f, baseColor, 2.0f, 0.25f, 0.0f);
                     continue;
                 }
 
@@ -234,17 +320,22 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 if (block == BlockType::MossCarpet) {
                     addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.09f,
                                 worldZBase + z + 0.5f, 0.94f, 0.16f, 0.94f,
-                                baseColor, 0.0f, 0.28f);
+                                baseColor, 0.0f, 0.28f, 16.0f);
                     continue;
                 }
 
                 if (block == BlockType::Flower) {
-                    addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.30f,
-                                worldZBase + z + 0.5f, 0.10f, 0.55f, 0.10f,
-                                {0.24f, 0.42f, 0.16f}, 0.0f, 0.55f);
-                    addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.66f,
-                                worldZBase + z + 0.5f, 0.34f, 0.24f, 0.34f,
-                                baseColor, 0.0f, 0.55f);
+                    addCross(worldXBase + x + 0.5f, static_cast<float>(y),
+                             worldZBase + z + 0.5f, 0.62f, 0.74f, 18.0f,
+                             baseColor, 0.92f);
+                    continue;
+                }
+
+                if (block == BlockType::GrassTuft) {
+                    XMFLOAT3 tint = {0.58f, 0.88f, 0.48f};
+                    addCross(worldXBase + x + 0.5f, static_cast<float>(y),
+                             worldZBase + z + 0.5f, 0.82f, 0.72f, 19.0f,
+                             tint, 0.96f);
                     continue;
                 }
 
@@ -265,6 +356,8 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         vert.ao        = 1.0f;
                         vert.skylight  = 0.5f;
                         vert.material  = 0.0f;
+                        vert.texId     = 4.0f;
+                        vert.uv        = FaceUV(2, v);
                         mesh.vertices.push_back(vert);
                     }
                     mesh.indices.push_back(baseIdx + 0);
@@ -388,6 +481,8 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         vert.ao       = aoVal[v];
                         vert.skylight = faceSkyLight;
                         vert.material = material;
+                        vert.texId    = BlockTexId(block, face);
+                        vert.uv       = FaceUV(face, v);
                         mesh.vertices.push_back(vert);
                     }
 
@@ -477,6 +572,29 @@ namespace {
     float ColorNoise(int x, int y, int z) {
         return static_cast<float>(ColorHash(x, y, z) & 0x00FFFFFFu) / 16777215.0f;
     }
+
+    // Cheap low-frequency value noise used for large biome colour patches.
+    // It is deliberately smooth (bilinear) so grass colour changes across
+    // dozens of blocks instead of looking like random per-block confetti.
+    float BiomeNoise(int x, int z, int scale) {
+        float fx = static_cast<float>(x) / static_cast<float>(scale);
+        float fz = static_cast<float>(z) / static_cast<float>(scale);
+        int x0 = static_cast<int>(std::floor(fx));
+        int z0 = static_cast<int>(std::floor(fz));
+        float tx = fx - static_cast<float>(x0);
+        float tz = fz - static_cast<float>(z0);
+        tx = tx * tx * (3.0f - 2.0f * tx);
+        tz = tz * tz * (3.0f - 2.0f * tz);
+
+        auto corner = [](int cx, int cz) {
+            return static_cast<float>(ColorHash(cx, 91, cz) & 0xFFFFu) / 65535.0f;
+        };
+        float a = corner(x0, z0);
+        float b = corner(x0 + 1, z0);
+        float c = corner(x0, z0 + 1);
+        float d = corner(x0 + 1, z0 + 1);
+        return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz;
+    }
 }
 
 XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
@@ -486,8 +604,27 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
 
     switch (type) {
         case BlockType::Grass: {
-            float g = 0.44f + n * 0.055f;
-            return {0.25f + n * 0.04f, g, 0.15f + n * 0.035f};
+            // Large, soft climate patches: deep forest green -> vivid meadow
+            // -> dry golden savanna.  Cube World's biomes are readable from a
+            // distance because their grass palettes are so distinct.
+            float climate = BiomeNoise(wx, wz, 96);
+            float t = std::clamp((climate - 0.12f) / 0.76f, 0.0f, 1.0f);
+            XMFLOAT3 deep = {0.135f, 0.310f, 0.095f};
+            XMFLOAT3 lush = {0.245f, 0.455f, 0.135f};
+            XMFLOAT3 dry  = {0.420f, 0.420f, 0.135f};
+            XMFLOAT3 c;
+            if (t < 0.55f) {
+                float u = t / 0.55f;
+                c = {deep.x + (lush.x - deep.x) * u,
+                     deep.y + (lush.y - deep.y) * u,
+                     deep.z + (lush.z - deep.z) * u};
+            } else {
+                float u = (t - 0.55f) / 0.45f;
+                c = {lush.x + (dry.x - lush.x) * u,
+                     lush.y + (dry.y - lush.y) * u,
+                     lush.z + (dry.z - lush.z) * u};
+            }
+            return {c.x + n * 0.035f, c.y + n * 0.045f, c.z + n * 0.025f};
         }
         case BlockType::Dirt: {
             float strata = std::sin(static_cast<float>(wy) * 0.5f) * 0.03f;
@@ -521,7 +658,7 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             return {0.50f + pebble * 0.10f + n * 0.03f, 0.49f + pebble * 0.09f + n * 0.03f,
                     0.47f + pebble * 0.08f + n * 0.03f};
         }
-        case BlockType::Water: return {0.08f, 0.30f, 0.62f}; // Deep, saturated river blue
+        case BlockType::Water: return {0.045f, 0.24f, 0.52f}; // Deep river blue
         case BlockType::Lava:  return {1.00f, 0.36f, 0.06f}; // Molten orange
         case BlockType::Snow:  return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
         case BlockType::Cobblestone: {
@@ -539,7 +676,7 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
                     0.28f + brick + n * 0.04f};
         }
         case BlockType::MossyBrick: {
-            return {0.18f + n * 0.035f, 0.27f + n * 0.045f, 0.20f + n * 0.03f};
+            return {0.145f + n * 0.03f, 0.215f + n * 0.04f, 0.15f + n * 0.03f};
         }
         case BlockType::GlowCrystal: {
             return {0.45f, 0.90f, 1.00f};
@@ -568,11 +705,17 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
         }
         case BlockType::Leaves: {
             float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.004f;
-            return {0.10f + n * 0.03f, 0.27f + tint + n * 0.04f, 0.09f + n * 0.025f};
+            return {0.075f + n * 0.025f, 0.205f + tint + n * 0.035f, 0.065f + n * 0.02f};
         }
         case BlockType::PineLeaves: {
             float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.003f;
-            return {0.055f + n * 0.02f, 0.19f + tint + n * 0.03f, 0.10f + n * 0.02f};
+            return {0.042f + n * 0.018f, 0.145f + tint + n * 0.028f, 0.078f + n * 0.018f};
+        }
+        case BlockType::AutumnLeaves: {
+            float tint = static_cast<float>(ColorHash(wx / 2, wy / 2, wz / 2) & 15u) * 0.006f;
+            return {0.52f + tint + n * 0.04f,
+                    0.24f + tint * 0.4f + n * 0.03f,
+                    0.055f + n * 0.02f};
         }
         case BlockType::Flower: {
             static const XMFLOAT3 petals[4] = {
@@ -580,6 +723,10 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
                 {0.82f, 0.28f, 0.30f}, {0.55f, 0.55f, 0.92f}
             };
             return petals[ColorHash(wx, wy, wz) & 3u];
+        }
+        case BlockType::GrassTuft: {
+            XMFLOAT3 g = GetBlockColor(BlockType::Grass, wx, wy, wz);
+            return {g.x * 0.86f, g.y * 0.92f, g.z * 0.82f};
         }
         case BlockType::Brazier: {
             return {1.00f, 0.36f, 0.06f};

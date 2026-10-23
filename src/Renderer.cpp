@@ -24,6 +24,8 @@ struct VSInput {
     float  ao       : TEXCOORD1;
     float  skylight : TEXCOORD2;
     float  material : TEXCOORD3;
+    float  texId    : TEXCOORD4;
+    float2 uv       : TEXCOORD5;
 };
 struct PSInput {
     float4 pos      : SV_POSITION;
@@ -33,6 +35,8 @@ struct PSInput {
     float  ao       : TEXCOORD1;
     float  skylight : TEXCOORD2;
     float  material : TEXCOORD3;
+    float  texId    : TEXCOORD4;
+    float2 uv       : TEXCOORD5;
 };
 cbuffer CBPerFrame : register(b0) {
     float4x4 viewProj;
@@ -46,6 +50,8 @@ PSInput main(VSInput input) {
     output.ao       = input.ao;
     output.skylight = input.skylight;
     output.material = input.material;
+    output.texId    = input.texId;
+    output.uv       = input.uv;
     return output;
 }
 )HLSL";
@@ -78,7 +84,12 @@ struct PSInput {
     float  ao       : TEXCOORD1;
     float  skylight : TEXCOORD2;
     float  material : TEXCOORD3;
+    float  texId    : TEXCOORD4;
+    float2 uv       : TEXCOORD5;
 };
+
+Texture2DArray blockTex : register(t0);
+SamplerState blockSampler : register(s0);
 
 float3 ACESFilm(float3 x) {
     // Narkowicz ACES approximation: keeps highlights under control and gives
@@ -126,6 +137,8 @@ float4 main(PSInput input) : SV_TARGET {
 
         float shimmer = sin(q.x * 0.90 + q.y * 1.10 + time * 1.2) * 0.5 + 0.5;
         water += float3(0.012, 0.020, 0.032) * shimmer * (1.0 - 0.6 * night);
+        float wave = sin(wp.x * 0.34 + time * 0.65) * sin(wp.y * 0.41 - time * 0.48);
+        water += float3(0.020, 0.045, 0.060) * wave * sky * (1.0 - 0.55 * night);
 
         float3 r    = reflect(-sunDir, float3(0.0, 1.0, 0.0));
         float  spec = pow(saturate(dot(r, toEye)), 90.0);
@@ -160,11 +173,11 @@ float4 main(PSInput input) : SV_TARGET {
 
     // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
     // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.165, 0.180, 0.205) * (1.0 - skylightFactor);
+    float3 caveAmbient = float3(0.105, 0.115, 0.135) * (1.0 - skylightFactor);
     // Underground, add a little local stone visibility so dungeon shapes and
     // brickwork remain readable away from the warm brazier pools.  Neutral
     // grey rather than blue keeps the stone from reading as underwater.
-    caveAmbient *= (1.0 + padding * 0.85);
+    caveAmbient *= (1.0 + padding * 0.65);
 
     // Ambient sky light is hemispheric: do not multiply it by the harsh
     // directional face shade, or every wall facing away from the sun turns
@@ -188,7 +201,32 @@ float4 main(PSInput input) : SV_TARGET {
         total += lightColor[i].rgb * lightColor[i].a * atten * ndl * flicker * input.ao;
     }
 
-    return float4(Finish(input.color * total, input.worldPos), 1.0);
+    float4 tex = blockTex.Sample(blockSampler, float3(input.uv, input.texId));
+    clip(tex.a - 0.45);
+    float3 albedo = input.color * tex.rgb * 1.16;
+    return float4(Finish(albedo * total, input.worldPos), 1.0);
+}
+)HLSL";
+
+static const char* g_crosshairPsSource = R"HLSL(
+struct VSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+float4 main(VSOut input) : SV_TARGET {
+    // Cube World's small white crosshair with a dark rim.  The fullscreen
+    // triangle is discarded everywhere except the two tiny arms.
+    float2 p = input.uv - 0.5;
+    p.x *= 1.7778;                    // 16:9 pixel-square correction
+    float2 a = abs(p);
+    bool core = (a.y < 0.0012 && a.x < 0.0090) ||
+                (a.x < 0.0012 && a.y < 0.0090);
+    bool rim  = (a.y < 0.0021 && a.x < 0.0100) ||
+                (a.x < 0.0021 && a.y < 0.0100);
+    if (core) return float4(1.0, 1.0, 1.0, 1.0);
+    if (rim)  return float4(0.04, 0.05, 0.06, 1.0);
+    discard;
+    return float4(0, 0, 0, 0);
 }
 )HLSL";
 
@@ -245,8 +283,9 @@ float4 main(VSOut input) : SV_TARGET {
     float up = saturate(dir.y);
     // The whole palette is driven from the CPU: zenith and horizon shift from
     // noon blue through sunset copper to a deep moonlit navy.
-    float3 zenith  = skyColor * 0.50;
-    float3 horizon = skyColor * 1.22 + sunColor * 0.20;
+    float3 zenith  = float3(skyColor.r * 0.22, skyColor.g * 0.52, skyColor.b * 1.18);
+    float3 horizon = float3(skyColor.r * 0.95, skyColor.g * 1.30, skyColor.b * 1.55) +
+                     sunColor * 0.20;
     float3 col = lerp(zenith, horizon, pow(1.0 - up, 3.0));
     col = lerp(col, horizon * 0.92, saturate(-dir.y * 4.0));
 
@@ -274,7 +313,7 @@ float4 main(VSOut input) : SV_TARGET {
         cp = cp * 1.35 + float2(time * 0.004, time * 0.002);
         float n = 0.0;
         float amp = 0.55;
-        for (int o = 0; o < 4; ++o) {
+        for (int o = 0; o < 3; ++o) {
             float2 ii = floor(cp);
             float2 ff = frac(cp);
             ff = ff * ff * (3.0 - 2.0 * ff);
@@ -286,12 +325,15 @@ float4 main(VSOut input) : SV_TARGET {
             cp *= 2.03;
             amp *= 0.5;
         }
-        cloud = smoothstep(0.52, 0.78, n) * smoothstep(0.015, 0.18, dir.y);
-        float3 litCloud = lerp(float3(0.74, 0.79, 0.88), sunColor, 0.30);
+        n = floor(n * 6.0) / 6.0;
+        cloud = smoothstep(0.50, 0.520, n) * smoothstep(0.04, 0.20, dir.y);
+        float cloudT = smoothstep(0.50, 0.64, n);
+        float3 litCloud = lerp(float3(0.58, 0.69, 0.86), float3(1.00, 1.00, 1.00), cloudT);
+        litCloud = lerp(litCloud, litCloud + sunColor * 0.10, 0.5);
         litCloud *= (1.0 - night * 0.82);
         cloudCol = litCloud;
     }
-    col = lerp(col, cloudCol, cloud * 0.72);
+    col = lerp(col, cloudCol, cloud * 0.86);
     col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95 * (1.0 - cloud);
 
     return float4(ACESFilm(col * 0.95), 1.0);
@@ -306,6 +348,7 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
     if (!CreateRenderTargetAndDepth())    return false;
     if (!CompileShaders())                return false;
     if (!CreateConstantBuffer())          return false;
+    if (!CreateTextureAtlas())            return false;
     SetupRasterizer();
 
     return true;
@@ -441,6 +484,21 @@ bool Renderer::CompileShaders() {
                                      skyPsBlob->GetBufferSize(), nullptr, &m_skyPixelShader);
     if (FAILED(hr)) return false;
 
+    // Crosshair overlay shader.
+    ComPtr<ID3DBlob> crossBlob, crossErrors;
+    hr = D3DCompile(g_crosshairPsSource, strlen(g_crosshairPsSource), "CrossPS",
+                    nullptr, nullptr, "main", "ps_5_0", compileFlags, 0,
+                    &crossBlob, &crossErrors);
+    if (FAILED(hr)) {
+        if (crossErrors)
+            OutputDebugStringA((char*)crossErrors->GetBufferPointer());
+        return false;
+    }
+    hr = m_device->CreatePixelShader(crossBlob->GetBufferPointer(),
+                                     crossBlob->GetBufferSize(), nullptr,
+                                     &m_crosshairPixelShader);
+    if (FAILED(hr)) return false;
+
     // Input layout
     return CreateInputLayout(vsBlob.Get());
 }
@@ -453,9 +511,11 @@ bool Renderer::CreateInputLayout(ID3DBlob* vsBlob) {
         {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT,       0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0}, // ao
         {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT,       0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0}, // skylight
         {"TEXCOORD", 3, DXGI_FORMAT_R32_FLOAT,       0, 44, D3D11_INPUT_PER_VERTEX_DATA, 0}, // material
+        {"TEXCOORD", 4, DXGI_FORMAT_R32_FLOAT,       0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0}, // texture slice
+        {"TEXCOORD", 5, DXGI_FORMAT_R32G32_FLOAT,    0, 52, D3D11_INPUT_PER_VERTEX_DATA, 0}, // uv
     };
 
-    HRESULT hr = m_device->CreateInputLayout(layout, 6,
+    HRESULT hr = m_device->CreateInputLayout(layout, 8,
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_inputLayout);
     return SUCCEEDED(hr);
 }
@@ -469,6 +529,215 @@ bool Renderer::CreateConstantBuffer() {
 
     HRESULT hr = m_device->CreateBuffer(&cbd, nullptr, &m_constantBuffer);
     return SUCCEEDED(hr);
+}
+
+bool Renderer::CreateTextureAtlas() {
+    // Cube World's readability comes from small, hand-pixeled 16x16 tiles.
+    // Everything here is generated in code (no third-party art): each tile is
+    // a greyscale detail pattern multiplied by the per-block vertex colour,
+    // except the two alpha-tested foliage tiles.
+    constexpr int TILE = 16;
+    constexpr int TILES = 20;
+    std::vector<uint8_t> pixels(TILES * TILE * TILE * 4, 255);
+
+    auto hash = [](int x, int y, int salt) {
+        uint32_t h = static_cast<uint32_t>(x) * 0x9E3779B1u;
+        h ^= static_cast<uint32_t>(y) * 0x85EBCA77u;
+        h ^= static_cast<uint32_t>(salt) * 0xC2B2AE3Du;
+        h ^= h >> 15; h *= 0x2C1B3C6Du;
+        h ^= h >> 12; h *= 0x297A2D39u;
+        h ^= h >> 15;
+        return h;
+    };
+    auto put = [&](int tile, int x, int y, int r, int g, int b, int a) {
+        size_t i = (static_cast<size_t>(tile) * TILE * TILE + y * TILE + x) * 4;
+        pixels[i + 0] = static_cast<uint8_t>(std::clamp(r, 0, 255));
+        pixels[i + 1] = static_cast<uint8_t>(std::clamp(g, 0, 255));
+        pixels[i + 2] = static_cast<uint8_t>(std::clamp(b, 0, 255));
+        pixels[i + 3] = static_cast<uint8_t>(std::clamp(a, 0, 255));
+    };
+    auto grey = [&](int tile, int x, int y, int v) { put(tile, x, y, v, v, v, 255); };
+
+    // 0: flat white (fixtures / emissive props).
+    for (int y = 0; y < TILE; ++y)
+        for (int x = 0; x < TILE; ++x) grey(0, x, y, 255);
+
+    for (int y = 0; y < TILE; ++y) {
+        for (int x = 0; x < TILE; ++x) {
+            uint32_t h = hash(x, y, 1);
+
+            // 1: grass top.  Short blade streaks in the albedo detail.
+            int gTop = 198 + static_cast<int>(h % 48);
+            if ((x + y * 3) % 9 == 0) gTop -= 32;
+            if ((x * 2 + y) % 13 == 0) gTop += 20;
+            grey(1, x, y, gTop);
+
+            // 2: grass side.  Slightly vertical, with a darker lower edge.
+            int gSide = 190 + static_cast<int>(h % 46);
+            if ((x * 5 + y) % 11 == 0) gSide -= 26;
+            if (y > 11) gSide -= 18;
+            grey(2, x, y, gSide);
+
+            // 3: dirt.  Pebbles and fine grain.
+            int dirt = 196 + static_cast<int>(h % 44);
+            if ((h & 31u) == 0u) dirt -= 36;
+            grey(3, x, y, dirt);
+
+            // 4: stone.  Mottled surface with thin darker cracks.
+            int stone = 204 + static_cast<int>(hash(x / 4, y / 4, 11) % 22);
+            if (hash(x / 2, y / 2, 14) % 19 == 0) stone -= 14;
+            grey(4, x, y, stone);
+
+            // 5: deepstone.  Darker with mineral veins.
+            int deep = 182 + static_cast<int>(hash(x / 3, y / 3, 12) % 22);
+            if (hash(x / 2, y / 2, 15) % 17 == 0) deep -= 14;
+            grey(5, x, y, deep);
+
+            // 6: sand.  Fine speckle, occasional shell grain.
+            int sand = 224 + static_cast<int>(h % 22);
+            if ((h & 63u) == 0u) sand -= 30;
+            grey(6, x, y, sand);
+
+            // 7: gravel.  Two-pixel pebbles.
+            int grav = 190 + static_cast<int>((h >> 3) % 42);
+            if ((x % 4 == 0) || (y % 4 == 0)) grav -= 18;
+            grey(7, x, y, grav);
+
+            // 8: snow.  Bright with sparse blue-white sparkle.
+            int snow = 236 + static_cast<int>(h % 18);
+            if ((h & 255u) == 0u) snow = 255;
+            grey(8, x, y, snow);
+
+            // 9: cobblestone.  Four-by-four cells with mortar.
+            int cob = 196 + static_cast<int>(hash(x / 3, y / 3, 13) % 30);
+            bool cobMortar = (x % 8 == 0) || (y % 8 == 0);
+            grey(9, x, y, cobMortar ? 148 : cob);
+
+            // 10: dungeon brick.  Running bond, 8x4, deep mortar.
+            bool brickMortar = (x == 0 || y == 0);
+            int brick = 194 + static_cast<int>(hash(x / 4, y / 4, 2) % 26);
+            if ((x + y * 3) % 29 == 0) brick -= 14;
+            grey(10, x, y, brickMortar ? 184 : brick);
+
+            // 11: mossy brick.  Brick with irregular moss patches.
+            int moss = 182 + static_cast<int>(hash(x / 4, y / 4, 3) % 28);
+            bool mossPat = hash(x / 3, y / 3, 4) % 4 == 0;
+            grey(11, x, y, brickMortar ? 176 : (mossPat ? 146 : moss));
+
+            // 12: mossy stone.  Soft green-grey blobs (vertex tint is green).
+            int mossStone = 186 + static_cast<int>(h % 32);
+            if (hash(x / 4, y / 4, 5) % 3 == 0) mossStone -= 16;
+            grey(12, x, y, mossStone);
+
+            // 13: wood.  Vertical grain with knots.
+            int wood = 196 + static_cast<int>(h % 24);
+            if (x % 4 == 0) wood -= 32;
+            if ((x == 7 || x == 8) && (y == 5 || y == 10)) wood -= 24;
+            grey(13, x, y, wood);
+
+            // 14: broadleaf.  Clumpy light/shadow variation.
+            int leaf = 156 + static_cast<int>(h % 74);
+            if (hash(x / 2, y / 2, 6) % 4 == 0) leaf += 18;
+            grey(14, x, y, leaf);
+
+            // 15: pine needles.  Diagonal strokes.
+            int pine = 168 + static_cast<int>(h % 42);
+            if ((x + y * 2) % 5 == 0) pine -= 22;
+            grey(15, x, y, pine);
+
+            // 16: moss carpet.  Fine, dense grass grain.
+            int carpet = 174 + static_cast<int>(h % 46);
+            if ((x * 3 + y * 5) % 7 == 0) carpet += 16;
+            grey(16, x, y, carpet);
+
+            // 17: crystal facets.
+            int crystal = 206 + static_cast<int>(((x + y) % 7) * 5);
+            if ((x - y) % 5 == 0) crystal -= 34;
+            grey(17, x, y, crystal);
+        }
+    }
+
+    // 18: flower sprite (alpha-tested cross quad).  White petals so the block
+    // colour can tint them; green stem.
+    for (int y = 0; y < TILE; ++y)
+        for (int x = 0; x < TILE; ++x) put(18, x, y, 0, 0, 0, 0);
+    for (int y = 7; y < 16; ++y) {
+        put(18, 7, y, 58, 126, 46, 255);
+        put(18, 8, y, 58, 126, 46, 255);
+    }
+    for (int y = 3; y <= 6; ++y) {
+        for (int x = 4; x <= 11; ++x) {
+            int dx = x - 7, dy = y - 4;
+            if (dx * dx + dy * dy <= 7)
+                put(18, x, y, 255, 255, 255, 255);
+        }
+    }
+    put(18, 7, 4, 255, 220, 120, 255);
+    put(18, 8, 5, 255, 220, 120, 255);
+
+    // 19: grass tuft sprite (alpha-tested cross quad).  Blades of varying
+    // height, with a couple of lighter tips.
+    for (int y = 0; y < TILE; ++y)
+        for (int x = 0; x < TILE; ++x) put(19, x, y, 0, 0, 0, 0);
+    // Four clumps of two-pixel blades; sparse enough to read as grass rather
+    // than a solid billboard, dense enough not to look like stray pixels.
+    for (int bx = 1; bx < 15; bx += 2) {
+        int height = 5 + static_cast<int>(hash(bx, 0, 7) % 8);
+        for (int x = bx; x < bx + 2 && x < 15; ++x) {
+            for (int y = 0; y < height; ++y) {
+                int g = 82 + static_cast<int>(hash(x, y, 8) % 58);
+                put(19, x, 15 - y, 36, g, 24, 255);
+            }
+        }
+        int tip = 15 - height;
+        if (tip >= 0) put(19, bx, tip, 104, 186, 60, 255);
+        if (tip - 1 >= 0) put(19, bx + 1, tip - 1, 84, 154, 48, 255);
+    }
+    // A few fine yellow-green blades catch the light.
+    for (int x = 2; x < 15; x += 5) {
+        int h = 3 + static_cast<int>(hash(x, 3, 9) % 5);
+        for (int y = 0; y < h; ++y) put(19, x, 15 - y, 120, 176, 54, 255);
+    }
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = TILE;
+    td.Height = TILE;
+    td.MipLevels = 1;
+    td.ArraySize = TILES;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    std::vector<D3D11_SUBRESOURCE_DATA> data(TILES);
+    for (int i = 0; i < TILES; ++i) {
+        data[i].pSysMem = pixels.data() + static_cast<size_t>(i) * TILE * TILE * 4;
+        data[i].SysMemPitch = TILE * 4;
+    }
+
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(m_device->CreateTexture2D(&td, data.data(), &texture)))
+        return false;
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = td.Format;
+    srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    srv.Texture2DArray.MostDetailedMip = 0;
+    srv.Texture2DArray.MipLevels = 1;
+    srv.Texture2DArray.FirstArraySlice = 0;
+    srv.Texture2DArray.ArraySize = TILES;
+
+    if (FAILED(m_device->CreateShaderResourceView(texture.Get(), &srv, &m_textureAtlas)))
+        return false;
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+    sd.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+    sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    sd.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    return SUCCEEDED(m_device->CreateSamplerState(&sd, &m_textureSampler));
 }
 
 void Renderer::SetupRasterizer() {
@@ -578,10 +847,10 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
         sunColor = scale3(moonColor, 0.34f);
 
     XMFLOAT3 daySky   = {0.34f, 0.52f, 0.84f};
-    XMFLOAT3 nightSky = {0.12f, 0.16f, 0.28f};
-    XMFLOAT3 duskSky  = {0.66f, 0.36f, 0.28f};
+    XMFLOAT3 nightSky = {0.14f, 0.19f, 0.34f};
+    XMFLOAT3 duskSky  = {0.95f, 0.50f, 0.22f};
     XMFLOAT3 skyColor = mix3(nightSky, daySky, day);
-    skyColor = mix3(skyColor, duskSky, twilight * 0.85f);
+    skyColor = mix3(skyColor, duskSky, twilight * 0.90f);
 
     XMFLOAT3 dayGround   = {0.22f, 0.20f, 0.17f};
     XMFLOAT3 nightGround = {0.075f, 0.085f, 0.13f};
@@ -589,7 +858,7 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
 
     XMFLOAT3 dayFog   = {m_fogColor.x, m_fogColor.y, m_fogColor.z};
     XMFLOAT3 nightFog = {0.045f, 0.060f, 0.115f};
-    XMFLOAT3 duskFog  = {0.62f, 0.38f, 0.32f};
+    XMFLOAT3 duskFog  = {0.88f, 0.52f, 0.30f};
     XMFLOAT3 fogColor = mix3(nightFog, dayFog, day);
     fogColor = mix3(fogColor, duskFog, twilight * 0.70f);
 
@@ -612,7 +881,7 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.sunDir       = lightDir;
     cb.sunColor     = sunColor;
     cb.skyColor     = skyColor;
-    cb.ambientStrength = 0.50f + 0.40f * day + 0.25f * twilight;
+    cb.ambientStrength = 0.58f + 0.34f * day + 0.22f * twilight;
     cb.groundColor  = groundColor;
     cb.padding      = m_underground ? 1.0f : 0.0f; // underground flag for fog
     cb.padding2     = XMFLOAT3(night, m_timeOfDay, twilight);
@@ -658,8 +927,32 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     m_context->VSSetConstantBuffers(0, 1, m_constantBuffer.GetAddressOf());
     m_context->PSSetConstantBuffers(0, 1, m_constantBuffer.GetAddressOf());
 
+    ID3D11ShaderResourceView* atlasView = m_textureAtlas.Get();
+    m_context->PSSetShaderResources(0, 1, &atlasView);
+    m_context->PSSetSamplers(0, 1, m_textureSampler.GetAddressOf());
+
     // Sky first, then restore the terrain pipeline.
     DrawSky();
+}
+
+void Renderer::DrawOverlay() {
+    // Tiny screen-space crosshair drawn after the world, with depth off and
+    // discarded everywhere except the arms.
+    if (m_crosshairPixelShader && m_skyVertexShader) {
+        m_context->OMSetDepthStencilState(m_skyDepthStencilState.Get(), 0);
+        m_context->RSSetState(m_skyRasterizerState.Get());
+        m_context->IASetInputLayout(nullptr);
+        m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        m_context->VSSetShader(m_skyVertexShader.Get(), nullptr, 0);
+        m_context->PSSetShader(m_crosshairPixelShader.Get(), nullptr, 0);
+        m_context->Draw(3, 0);
+
+        m_context->OMSetDepthStencilState(m_depthStencilState.Get(), 0);
+        m_context->RSSetState(m_rasterizerState.Get());
+        m_context->IASetInputLayout(m_inputLayout.Get());
+        m_context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
+        m_context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
+    }
 }
 
 void Renderer::EndFrame() {

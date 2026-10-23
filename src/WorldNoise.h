@@ -30,7 +30,9 @@ enum class BlockType : uint8_t {
     Wood,
     Leaves,
     PineLeaves,
-    Flower
+    Flower,
+    GrassTuft,
+    AutumnLeaves
 };
 
 // Stair header voxels fill the air above a tread: they are solid for
@@ -45,7 +47,7 @@ inline bool IsStairHeader(BlockType type) {
 inline bool IsDecoration(BlockType type) {
     return type == BlockType::Brazier || type == BlockType::GlowCrystal ||
            type == BlockType::GlowMushroom || type == BlockType::MossCarpet ||
-           type == BlockType::Flower;
+           type == BlockType::Flower || type == BlockType::GrassTuft;
 }
 
 inline bool IsEmissiveBlock(BlockType type) {
@@ -55,7 +57,8 @@ inline bool IsEmissiveBlock(BlockType type) {
 
 // Soft, non-solid plants.  They are visual only and may be walked through.
 inline bool IsPlant(BlockType type) {
-    return type == BlockType::MossCarpet || type == BlockType::Flower;
+    return type == BlockType::MossCarpet || type == BlockType::Flower ||
+           type == BlockType::GrassTuft;
 }
 
 // ---------------------------------------------------------------------------
@@ -723,10 +726,13 @@ struct WorldNoise {
                 tree.anchorX = ax;
                 tree.anchorZ = az;
                 tree.baseY   = static_cast<int>(std::floor(at.height));
-                tree.type    = (at.height > 64.0f || at.mountain > 0.30f) ? 1 : 0;
-                tree.height  = (tree.type == 0)
-                                   ? 5 + static_cast<int>((th >> 18) % 4u)
-                                   : 7 + static_cast<int>((th >> 18) % 5u);
+                if (at.height > 64.0f || at.mountain > 0.30f)
+            tree.type = 1; // pine
+        else
+            tree.type = ((th % 100u) < 18u) ? 2 : 0; // 18% autumn broadleaf
+                tree.height  = (tree.type != 1)
+                                   ? 6 + static_cast<int>((th >> 18) % 4u)
+                                   : 8 + static_cast<int>((th >> 18) % 5u);
             }
         }
         cache[slot] = {tcx, tcz, tree};
@@ -785,15 +791,18 @@ struct WorldNoise {
         // Trunk (also the core of the crown).
         if (dx == 0 && dz == 0 && wy <= top + 1) return BlockType::Wood;
 
-        if (t.type == 0) {
+        if (t.type == 0 || t.type == 2) {
             int dy = wy - top;
             int radius;
-            if (dy >= -2 && dy <= 0)      radius = 2;
-            else if (dy == 1)             radius = 1;
+            if (dy == -3)                 radius = 1;
+            else if (dy == -2)            radius = 2;
+            else if (dy == -1)            radius = 3;
+            else if (dy == 0)             radius = 2;
+            else if (dy == 1)             radius = 2;
             else if (dy == 2)             radius = 1;
             else                          return BlockType::Air;
             if (dx * dx + dz * dz <= radius * radius)
-                return BlockType::Leaves;
+                return (t.type == 2) ? BlockType::AutumnLeaves : BlockType::Leaves;
         } else {
             // Pine: stacked diamond layers tapering to a point.
             int layerBase = t.baseY + 3;
@@ -801,7 +810,7 @@ struct WorldNoise {
             if (wy >= layerBase && wy <= top + 1) {
                 float tt = static_cast<float>(wy - layerBase) /
                            static_cast<float>(layers);
-                int radius = static_cast<int>(std::lround(Lerp(2.6f, 0.0f,
+                int radius = static_cast<int>(std::lround(Lerp(3.0f, 0.0f,
                                                                Saturate(tt))));
                 if (std::abs(dx) + std::abs(dz) <= radius)
                     return BlockType::PineLeaves;
@@ -1379,13 +1388,16 @@ struct WorldNoise {
             if (tree != BlockType::Air) return tree;
         }
 
-        // Sparse wildflowers on open grass, another small Cube World /
-        // Veloren touch that makes the ground plane less uniform.
+        // Dense grass tufts and sparse wildflowers on open grass.  These are
+        // alpha-tested cross quads in the renderer, which is the single
+        // biggest visual step toward Cube World's lush ground cover.
         if (wy == maxY + 1 && ts.riverFactor < 0.10f) {
             BlockType below = SurfaceBlock(wx, maxY, wz, ts);
             if (below == BlockType::Grass) {
                 uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF10A9u);
-                if ((h % 100u) < 3u) return BlockType::Flower;
+                uint32_t r = h % 100u;
+                if (r < 14u) return BlockType::GrassTuft;
+                if (r < 19u) return BlockType::Flower;
             }
         }
         return BlockType::Air;

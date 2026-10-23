@@ -184,7 +184,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
     // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
     // This makes newly loading chunks completely invisible as they pop into existence
-    renderer.SetFog(100.0f, 200.0f, DirectX::XMFLOAT4(0.66f, 0.80f, 0.93f, 1.0f));
+    renderer.SetFog(165.0f, 240.0f, DirectX::XMFLOAT4(0.45f, 0.68f, 0.92f, 1.0f));
 
     // Timing
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -229,6 +229,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         // Render
         renderer.BeginFrame(camera, dt);
         worldManager.Render(renderer);
+        renderer.DrawOverlay();
 
         ++totalFrames;
         if (!shotPath.empty() && !shotAttempted &&

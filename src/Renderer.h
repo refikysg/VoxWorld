@@ -22,6 +22,8 @@ struct Vertex {
     float             ao;
     float             skylight; // 0 = deep underground, 1 = open sky
     float             material; // 0 = solid, 1 = water, 2 = emissive
+    float             texId;    // slice in the procedural block-texture array
+    DirectX::XMFLOAT2 uv;       // 0..1 block texture coordinates
 };
 
 // A procedural light source placed by the world generator (glowing crystal,
@@ -66,6 +68,7 @@ public:
     void Shutdown();
 
     void BeginFrame(const Camera& camera, float dt);
+    void DrawOverlay();
     void EndFrame();
 
     ChunkGPUData CreateChunkBuffers(const std::vector<Vertex>& vertices,
@@ -102,6 +105,7 @@ private:
     bool CompileShaders();
     bool CreateInputLayout(ID3DBlob* vsBlob);
     bool CreateConstantBuffer();
+    bool CreateTextureAtlas();
     void SetupRasterizer();
     void DrawSky();
 
@@ -122,8 +126,11 @@ private:
     ComPtr<ID3D11PixelShader>      m_pixelShader;
     ComPtr<ID3D11VertexShader>     m_skyVertexShader;
     ComPtr<ID3D11PixelShader>      m_skyPixelShader;
+    ComPtr<ID3D11PixelShader>      m_crosshairPixelShader;
     ComPtr<ID3D11InputLayout>      m_inputLayout;
     ComPtr<ID3D11Buffer>           m_constantBuffer;
+    ComPtr<ID3D11ShaderResourceView> m_textureAtlas;
+    ComPtr<ID3D11SamplerState>     m_textureSampler;
     ComPtr<ID3D11RasterizerState>  m_rasterizerState;
     ComPtr<ID3D11RasterizerState>  m_skyRasterizerState;
     ComPtr<ID3D11DepthStencilState> m_depthStencilState;

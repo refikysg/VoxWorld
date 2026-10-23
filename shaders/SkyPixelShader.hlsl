@@ -36,8 +36,9 @@ float4 main(VSOut input) : SV_TARGET {
     float up = saturate(dir.y);
     // The whole palette is driven from the CPU: zenith and horizon shift from
     // noon blue through sunset copper to a deep moonlit navy.
-    float3 zenith  = skyColor * 0.50;
-    float3 horizon = skyColor * 1.22 + sunColor * 0.20;
+    float3 zenith  = float3(skyColor.r * 0.22, skyColor.g * 0.52, skyColor.b * 1.18);
+    float3 horizon = float3(skyColor.r * 0.95, skyColor.g * 1.30, skyColor.b * 1.55) +
+                     sunColor * 0.20;
     float3 col = lerp(zenith, horizon, pow(1.0 - up, 3.0));
     col = lerp(col, horizon * 0.92, saturate(-dir.y * 4.0));
 
@@ -65,7 +66,7 @@ float4 main(VSOut input) : SV_TARGET {
         cp = cp * 1.35 + float2(time * 0.004, time * 0.002);
         float n = 0.0;
         float amp = 0.55;
-        for (int o = 0; o < 4; ++o) {
+        for (int o = 0; o < 3; ++o) {
             float2 ii = floor(cp);
             float2 ff = frac(cp);
             ff = ff * ff * (3.0 - 2.0 * ff);
@@ -77,12 +78,15 @@ float4 main(VSOut input) : SV_TARGET {
             cp *= 2.03;
             amp *= 0.5;
         }
-        cloud = smoothstep(0.52, 0.78, n) * smoothstep(0.015, 0.18, dir.y);
-        float3 litCloud = lerp(float3(0.74, 0.79, 0.88), sunColor, 0.30);
+        n = floor(n * 6.0) / 6.0;
+        cloud = smoothstep(0.50, 0.520, n) * smoothstep(0.04, 0.20, dir.y);
+        float cloudT = smoothstep(0.50, 0.64, n);
+        float3 litCloud = lerp(float3(0.58, 0.69, 0.86), float3(1.00, 1.00, 1.00), cloudT);
+        litCloud = lerp(litCloud, litCloud + sunColor * 0.10, 0.5);
         litCloud *= (1.0 - night * 0.82);
         cloudCol = litCloud;
     }
-    col = lerp(col, cloudCol, cloud * 0.72);
+    col = lerp(col, cloudCol, cloud * 0.86);
     col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95 * (1.0 - cloud);
 
     return float4(ACESFilm(col * 0.95), 1.0);

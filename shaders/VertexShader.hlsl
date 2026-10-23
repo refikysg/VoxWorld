@@ -6,6 +6,8 @@ struct VSInput {
     float  ao       : TEXCOORD1;
     float  skylight : TEXCOORD2;
     float  material : TEXCOORD3;
+    float  texId    : TEXCOORD4;
+    float2 uv       : TEXCOORD5;
 };
 struct PSInput {
     float4 pos      : SV_POSITION;
@@ -15,6 +17,8 @@ struct PSInput {
     float  ao       : TEXCOORD1;
     float  skylight : TEXCOORD2;
     float  material : TEXCOORD3;
+    float  texId    : TEXCOORD4;
+    float2 uv       : TEXCOORD5;
 };
 cbuffer CBPerFrame : register(b0) {
     float4x4 viewProj;
@@ -28,5 +32,7 @@ PSInput main(VSInput input) {
     output.ao       = input.ao;
     output.skylight = input.skylight;
     output.material = input.material;
+    output.texId    = input.texId;
+    output.uv       = input.uv;
     return output;
 }
