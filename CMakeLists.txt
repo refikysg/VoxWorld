@@ -17,25 +17,6 @@ add_executable(VoxWorld WIN32
 
 target_include_directories(VoxWorld PRIVATE src)
 
-# QA tools.  They share the game's generator and chunk code so anything
-# measured or audited here matches what the game streams.
-#   WorldAudit  - dungeon / cave / tree walkability audit
-#   ChunkBench  - chunk generation and meshing benchmark
-#   WorldDump   - byte-exact block dump for regression comparison
-add_executable(WorldAudit tools/WorldAudit.cpp)
-add_executable(ChunkBench tools/ChunkBench.cpp src/Chunk.cpp src/Camera.cpp)
-add_executable(WorldDump tools/WorldDump.cpp src/Chunk.cpp src/Camera.cpp)
-
-foreach(tool WorldAudit ChunkBench WorldDump)
-    target_include_directories(${tool} PRIVATE src)
-    set_target_properties(${tool} PROPERTIES WIN32_EXECUTABLE FALSE)
-endforeach()
-
-# CHUNK_STATS builds print per-chunk generation statistics to stderr when
-# configured with -DCMAKE_CXX_FLAGS="/DCHUNK_STATS".
-target_compile_definitions(ChunkBench PRIVATE ${VOX_DEFINES})
-target_compile_definitions(WorldDump PRIVATE ${VOX_DEFINES})
-
 # Link DirectX and Win32 libraries
 target_link_libraries(VoxWorld PRIVATE
     d3d11
@@ -43,8 +24,6 @@ target_link_libraries(VoxWorld PRIVATE
     dxgi
     dxguid
 )
-target_link_libraries(ChunkBench PRIVATE d3d11 dxguid)
-target_link_libraries(WorldDump PRIVATE d3d11 dxguid)
 
 # Compiler-specific flags
 if (MSVC)
