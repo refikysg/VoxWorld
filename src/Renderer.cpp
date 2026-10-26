@@ -1,3 +1,4 @@
+#define NOMINMAX
 #include "Renderer.h"
 #include <algorithm>
 #include <cmath>
@@ -121,15 +122,18 @@ float4 main(PSInput input) : SV_TARGET {
     }
 
     // ---- Voxel clouds -----------------------------------------------------
-    // Drawn as actual cuboids rather than a painted sky layer.  Bright chalk
-    // white tops, pale blue-grey undersides: the two-tone reading is the
-    // signature of Cube World's cloud bank.
+    // Vertex colour.x carries the face tone (1.0 top, 0.66 sides, 0.52
+    // underside) and ao carries crevice occlusion from the mesher.
     if (input.material > 2.5) {
+        float tone      = input.color.x;
+        float tt        = saturate((tone - 0.52) / 0.48);   // 0 underside .. 1 top
+        float3 blueGrey = float3(0.60, 0.72, 0.92);
+        float3 chalk    = float3(1.55, 1.56, 1.58);
+        float3 cloud    = lerp(blueGrey, chalk, tt);
+
         float3 n = normalize(input.normal);
-        float up = saturate(n.y * 0.5 + 0.5);
-        float3 cloud = lerp(float3(0.52, 0.62, 0.80),
-                            float3(1.34, 1.35, 1.36), up);
-        cloud += sunColor * (0.03 + up * 0.06);
+        cloud += sunColor * (0.04 + 0.06 * saturate(dot(n, sunDir)));
+        cloud *= input.ao;
         cloud *= (1.0 - saturate(padding2.x) * 0.74);
         return float4(ACESFilm(cloud), 1.0);
     }
@@ -339,10 +343,7 @@ float4 main(VSOut input) : SV_TARGET {
 )HLSL";
 
 bool Renderer::BuildCloudMesh() {
-    // A 1024x1024 tile of blocky cumulus.  The tile is translated with the
-    // camera at draw time, so the cloud bank is endless without generating
-    // any per-frame geometry.  Each cloud is a handful of deliberately
-    // axis-aligned cuboids, not a smooth noise surface.
+    // Corner tables for the six cube faces: +X, -X, +Y (top), -Y, +Z, -Z.
     static constexpr float FV[6][4][3] = {
         {{1,0,1},{1,1,1},{1,1,0},{1,0,0}},
         {{0,0,0},{0,1,0},{0,1,1},{0,0,1}},
@@ -354,76 +355,182 @@ bool Renderer::BuildCloudMesh() {
     static constexpr float FN[6][3] = {
         {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1},
     };
-
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-    vertices.reserve(4096);
-    indices.reserve(6144);
-
-    auto addBox = [&](float cx, float cy, float cz,
-                      float sx, float sy, float sz) {
-        for (int face = 0; face < 6; ++face) {
-            uint32_t base = static_cast<uint32_t>(vertices.size());
-            for (int v = 0; v < 4; ++v) {
-                Vertex vert{};
-                vert.position = {cx + (FV[face][v][0] - 0.5f) * sx,
-                                 cy + (FV[face][v][1] - 0.5f) * sy,
-                                 cz + (FV[face][v][2] - 0.5f) * sz};
-                vert.normal = {FN[face][0], FN[face][1], FN[face][2]};
-                vert.color = {1.0f, 1.0f, 1.0f};
-                vert.ao = 1.0f;
-                vert.skylight = 1.0f;
-                vert.material = 3.0f;
-                vert.texId = 0.0f;
-                vert.uv = {0.0f, 0.0f};
-                vertices.push_back(vert);
-            }
-            indices.push_back(base + 0);
-            indices.push_back(base + 1);
-            indices.push_back(base + 2);
-            indices.push_back(base + 0);
-            indices.push_back(base + 2);
-            indices.push_back(base + 3);
-        }
+    static constexpr int FS[6][3] = {
+        {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1},
     };
 
-    auto hash = [](uint32_t x) {
+    // Tile: 4x4 cells of 256 blocks = 1024 blocks, matching DrawClouds().
+    constexpr int   kTileCells = 4;
+    constexpr float kCellSize  = 256.0f;
+    constexpr float kVoxel     = 4.0f;
+    constexpr int   kGrid      = 48;     // 192 blocks across
+    constexpr int   kTiers     = 10;     // 40 blocks tall
+    constexpr float kMargin    = 32.0f;
+
+    static_assert(kTileCells * kCellSize == 1024.0f,
+                  "Cloud tile must be 1024 blocks to match DrawClouds()");
+
+    auto hashU = [](uint32_t x) {
         x ^= x >> 16; x *= 0x7FEB352Du;
         x ^= x >> 15; x *= 0x846CA68Bu;
         x ^= x >> 16;
         return x;
     };
+    auto rnd = [&](uint32_t key) {
+        return static_cast<float>(hashU(key) & 0xFFFFFFu) / 16777215.0f;
+    };
 
-    for (int gz = -8; gz <= 7; ++gz) {
-        for (int gx = -8; gx <= 7; ++gx) {
-            uint32_t h = hash(static_cast<uint32_t>(gx) * 73856093u ^
-                              static_cast<uint32_t>(gz) * 19349663u ^ 0xC10D5u);
-            if (h % 100u >= 46u) continue;
+    std::vector<Vertex>   vertices;
+    std::vector<uint32_t> indices;
+    vertices.reserve(262144);
+    indices.reserve(393216);
 
-            float cx = static_cast<float>(gx * 64) + 12.0f +
-                       static_cast<float>((h >> 7) % 40u);
-            float cz = static_cast<float>(gz * 64) + 12.0f +
-                       static_cast<float>((h >> 13) % 40u);
-            float base = 152.0f + static_cast<float>((h >> 19) % 11u);
+    std::vector<uint8_t> occ(kGrid * kTiers * kGrid);
+    auto oi = [](int x, int y, int z) { return (y * kGrid + z) * kGrid + x; };
+    auto occAt = [&](int x, int y, int z) {
+        return x >= 0 && y >= 0 && z >= 0 &&
+               x < kGrid && y < kTiers && z < kGrid &&
+               occ[oi(x, y, z)] != 0;
+    };
 
-            // A small pile of interlocking cuboids, not one flat roof slab:
-            // wide base, two offset shoulders and a little crown.  The
-            // stepped silhouette and two-tone faces read as cumulus.
-            addBox(cx, base + 5.0f, cz,
-                   16.0f + static_cast<float>((h >> 3) % 3u) * 4.0f, 10.0f,
-                   14.0f + static_cast<float>((h >> 5) % 3u) * 4.0f);
-            addBox(cx + ((h & 1u) ? 8.0f : -8.0f), base + 11.0f,
-                   cz + ((h & 2u) ? 5.0f : -5.0f),
-                   12.0f, 8.0f, 11.0f);
-            addBox(cx + ((h & 4u) ? -9.0f : 9.0f), base + 10.0f,
-                   cz + ((h & 8u) ? -7.0f : 7.0f),
-                   9.0f, 7.0f, 9.0f);
-            addBox(cx + ((h & 32u) ? 3.0f : -3.0f), base + 16.0f,
-                   cz + ((h & 64u) ? 2.0f : -2.0f),
-                   8.0f, 6.0f, 8.0f);
-            if ((h & 16u) == 0u) {
-                addBox(cx + 4.0f, base + 21.0f, cz - 3.0f,
-                       6.0f, 5.0f, 6.0f);
+    // A puff is an ellipsoid in voxel space.
+    struct Puff { float x, y, z, rx, ry, rz; };
+    std::vector<Puff> puffs;
+    puffs.reserve(24);
+
+    const float mid = kGrid * 0.5f;
+
+    for (int cz = 0; cz < kTileCells; ++cz) {
+        for (int cx = 0; cx < kTileCells; ++cx) {
+            uint32_t key = static_cast<uint32_t>(cx) * 73856093u ^
+                           static_cast<uint32_t>(cz) * 19349663u ^ 0xC10D5u;
+            auto r = [&](uint32_t salt) { return rnd(key ^ (salt * 0x9E3779B9u)); };
+
+            // Roughly half the cells hold a cloud.
+            if (r(60) > 0.5f) continue;
+
+            // Cloud type: wide stratus, cumulus, or tower.
+            float t    = r(30);
+            int   kind = t < 0.3f ? 0 : (t < 0.7f ? 1 : 2);
+
+            float s = 0.85f + r(31) * 0.3f;
+            int   puffCount;
+            float spread, baseR, ryScale, towerH = 0.0f, xStretch = 1.0f;
+            if (kind == 0) {                       // wide low stratus
+                puffCount = 7 + static_cast<int>(r(35) * 4.0f);
+                spread    = 8.0f * s;
+                baseR     = 6.0f * s;
+                ryScale   = 0.35f;                 // thin sheet
+                xStretch  = 1.5f;                  // wider than deep
+            } else if (kind == 1) {                // cumulus
+                puffCount = 9 + static_cast<int>(r(35) * 4.0f);
+                spread    = 7.0f * s;
+                baseR     = 6.5f * s;
+                ryScale   = 0.8f;
+            } else {                               // tower
+                puffCount = 10 + static_cast<int>(r(35) * 4.0f);
+                spread    = 4.5f * s;
+                baseR     = 5.5f * s;
+                ryScale   = 1.0f;
+                towerH    = 7.0f;                  // puffs climb upward
+            }
+
+            // Build the puffs.  Puffs near y=0 are clipped by the grid bottom,
+            // which gives the flat underside.
+            puffs.clear();
+            auto addPuff = [&](float px, float py, float pz, float rxz) {
+                float ry = rxz * ryScale * (0.75f + 0.5f * r(70 + static_cast<uint32_t>(puffs.size())));
+                puffs.push_back({px, py, pz, rxz, ry, rxz});
+            };
+
+            // Core puff in the middle.
+            addPuff(mid + (r(36) - 0.5f) * 2.0f, 3.0f, mid + (r(37) - 0.5f) * 2.0f,
+                    baseR * (1.0f + 0.2f * r(38)));
+
+            for (int i = 1; i < puffCount; ++i) {
+                uint32_t salt = 100u + static_cast<uint32_t>(i) * 4u;
+                float a   = r(salt) * 6.2831853f;
+                float d   = std::sqrt(r(salt + 1)) * spread;
+                float f   = static_cast<float>(i) / static_cast<float>(puffCount);
+                float px  = mid + std::cos(a) * d * xStretch;
+                float pz  = mid + std::sin(a) * d;
+                float py  = (kind == 2) ? 2.0f + f * towerH
+                                        : 2.5f + r(salt + 2) * 1.5f;
+                float rad = baseR * (0.45f + 0.45f * r(salt + 3));
+                if (kind == 2) rad *= (1.0f - 0.35f * f);  // taper toward the top
+                addPuff(px, py, pz, rad);
+            }
+
+            // Fill voxels that lie inside any puff.
+            for (int y = 0; y < kTiers; ++y)
+            for (int z = 0; z < kGrid; ++z)
+            for (int x = 0; x < kGrid; ++x) {
+                float vx = x + 0.5f, vy = y + 0.5f, vz = z + 0.5f;
+                bool on = false;
+                for (const Puff& p : puffs) {
+                    float dx = (vx - p.x) / p.rx;
+                    float dy = (vy - p.y) / p.ry;
+                    float dz = (vz - p.z) / p.rz;
+                    if (dx * dx + dy * dy + dz * dz <= 1.0f) { on = true; break; }
+                }
+                occ[oi(x, y, z)] = on ? 1 : 0;
+            }
+
+            // Cloud origin inside the cell, with jitter.
+            float ox = cx * kCellSize + kMargin + r(50) * 16.0f;
+            float oz = cz * kCellSize + kMargin + r(51) * 16.0f;
+            float oy = 140.0f + r(52) * 28.0f;
+
+            // Emit only faces that border empty space.
+            for (int y = 0; y < kTiers; ++y)
+            for (int z = 0; z < kGrid; ++z)
+            for (int x = 0; x < kGrid; ++x) {
+                if (!occAt(x, y, z)) continue;
+
+                for (int f = 0; f < 6; ++f) {
+                    int nx = x + FS[f][0], ny = y + FS[f][1], nz = z + FS[f][2];
+                    if (occAt(nx, ny, nz)) continue;
+
+                    // Ambient occlusion from occupied neighbours of the exposed
+                    // cell, in the plane of the face.
+                    int axis = f / 2;
+                    int hits = 0;
+                    for (int tAxis = 0; tAxis < 3; ++tAxis) {
+                        if (tAxis == axis) continue;
+                        int d[3] = {0, 0, 0};
+                        d[tAxis] = 1;
+                        hits += occAt(nx + d[0], ny + d[1], nz + d[2]) ? 1 : 0;
+                        hits += occAt(nx - d[0], ny - d[1], nz - d[2]) ? 1 : 0;
+                    }
+                    float ao = 1.0f - 0.08f * static_cast<float>(hits);
+
+                    // Chalk tops, pale sides, blue-grey undersides.
+                    float tone = (f == 2) ? 1.00f : (f == 3) ? 0.52f : 0.66f;
+
+                    uint32_t base = static_cast<uint32_t>(vertices.size());
+                    for (int v = 0; v < 4; ++v) {
+                        Vertex vert{};
+                        vert.position = {
+                            ox + (x + FV[f][v][0]) * kVoxel,
+                            oy + (y + FV[f][v][1]) * kVoxel,
+                            oz + (z + FV[f][v][2]) * kVoxel
+                        };
+                        vert.normal   = {FN[f][0], FN[f][1], FN[f][2]};
+                        vert.color    = {tone, tone, tone};
+                        vert.ao       = ao;
+                        vert.skylight = 1.0f;
+                        vert.material = 3.0f;   // cloud
+                        vert.texId    = 0.0f;
+                        vert.uv       = {0.0f, 0.0f};
+                        vertices.push_back(vert);
+                    }
+                    indices.push_back(base + 0);
+                    indices.push_back(base + 1);
+                    indices.push_back(base + 2);
+                    indices.push_back(base + 0);
+                    indices.push_back(base + 2);
+                    indices.push_back(base + 3);
+                }
             }
         }
     }
