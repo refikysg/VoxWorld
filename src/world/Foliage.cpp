@@ -162,15 +162,15 @@ float VoxelScale(Model model, Detail detail) {
     auto target = [&](float h) { return h / srcY; };
 
     switch (m.kind) {
-        case Kind::TreeSmall:  return target(4.5f);
-        case Kind::TreeMedium: return target(7.0f);
-        case Kind::TreeLarge:  return target(9.0f);
-        case Kind::TreeXL:     return target(11.5f);
-        case Kind::Pine:       return target(8.0f);
-        case Kind::PineTall:   return target(12.5f);
-        case Kind::PineSpiral: return target(9.5f);
-        case Kind::Birch:      return target(8.5f);
-        case Kind::Willow:     return target(5.0f);
+        case Kind::TreeSmall:  return target(7.0f);
+        case Kind::TreeMedium: return target(11.0f);
+        case Kind::TreeLarge:  return target(14.5f);
+        case Kind::TreeXL:     return target(18.0f);
+        case Kind::Pine:       return target(12.0f);
+        case Kind::PineTall:   return target(18.5f);
+        case Kind::PineSpiral: return target(14.0f);
+        case Kind::Birch:      return target(13.0f);
+        case Kind::Willow:     return target(8.0f);
         case Kind::Stump:      return 0.22f;
         case Kind::Bush:       return 0.20f;
         case Kind::Flower:     return 0.17f;

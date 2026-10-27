@@ -18,11 +18,11 @@ constexpr uint32_t C(uint8_t r, uint8_t g, uint8_t b) {
            (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(r);
 }
 
-constexpr uint32_t kBarkDark  = C(100, 73, 32);
-constexpr uint32_t kBarkLight = C(111, 84, 43);
-constexpr uint32_t kLeafDark  = C(38, 116, 60);
-constexpr uint32_t kLeafMid   = C(42, 130, 67);
-constexpr uint32_t kLeafLight = C(52, 146, 74);
+constexpr uint32_t kBarkDark  = C(74, 50, 28);
+constexpr uint32_t kBarkLight = C(96, 66, 38);
+constexpr uint32_t kLeafDark  = C(30, 82, 44);
+constexpr uint32_t kLeafMid   = C(46, 104, 52);
+constexpr uint32_t kLeafLight = C(72, 132, 58);
 
 constexpr uint32_t kRedDark   = C(135, 6, 6);
 constexpr uint32_t kRedLight  = C(190, 68, 68);
@@ -951,6 +951,27 @@ bool IsTree(Model model) {
 
 bool IsRock(Model model) {
     return model != kNoModel && ModelAt(model).kind == Kind::Rock;
+}
+
+bool IsSolidProp(Model model) {
+    if (model == kNoModel) return false;
+    switch (ModelAt(model).kind) {
+        case Kind::TreeSmall:
+        case Kind::TreeMedium:
+        case Kind::TreeLarge:
+        case Kind::TreeXL:
+        case Kind::Pine:
+        case Kind::PineTall:
+        case Kind::PineSpiral:
+        case Kind::Birch:
+        case Kind::Willow:
+        case Kind::Stump:
+        case Kind::Bush:
+        case Kind::Rock:
+            return true;
+        default:
+            return false;   // grass, blooms, flowers, plants
+    }
 }
 
 } // namespace Foliage

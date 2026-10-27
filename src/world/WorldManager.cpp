@@ -284,6 +284,49 @@ uint8_t WorldManager::GetPackedLightAt(int wx, int wy, int wz) const {
                                             wz - cz * CHUNK_SIZE_Z);
 }
 
+// True when a solid prop (tree trunk/crown, bush, rock) occupies this cell.
+// Props are not blocks, so this is a separate query over the owning chunk's
+// placement list.  Ground cover (grass, flowers, plants) is deliberately
+// excluded: it is knee-high scatter and must not block placement.
+bool WorldManager::PropAt(int wx, int wy, int wz) const {
+    const int cx = TerrainGenerator::FloorDiv(wx, CHUNK_SIZE_X);
+    const int cz = TerrainGenerator::FloorDiv(wz, CHUNK_SIZE_Z);
+    const uint64_t key = ChunkKey(cx, cz);
+    auto it = m_loadedChunks.find(key);
+    if (it == m_loadedChunks.end()) return false;
+
+    const float fx = static_cast<float>(wx) + 0.5f;
+    const float fy = static_cast<float>(wy) + 0.5f;
+    const float fz = static_cast<float>(wz) + 0.5f;
+
+    for (const auto& p : it->second.chunk->GetFoliage()) {
+        if (!Foliage::IsSolidProp(p.model)) continue;
+
+        int sx = 0, sz = 0, sy = 0;
+        Foliage::GetFootprint(p.model, p.yaw, sx, sz, sy);
+        const float voxel = Foliage::VoxelScale(p.model, Foliage::Detail::Near);
+
+        const float minX = static_cast<float>(p.x);
+        const float minZ = static_cast<float>(p.z);
+        const float minY = static_cast<float>(p.y);
+        const float maxX = minX + static_cast<float>(sx) * voxel;
+        const float maxZ = minZ + static_cast<float>(sz) * voxel;
+        const float maxY = minY + static_cast<float>(sy) * voxel;
+
+        // The trunk column is solid; the crown is not, or you could never
+        // build under a tree.  A margin keeps the trunk from reading as a
+        // single hairline.
+        const float margin = 0.30f + voxel * 2.0f;
+        const float midX = (minX + maxX) * 0.5f;
+        const float midZ = (minZ + maxZ) * 0.5f;
+        if (fx >= midX - margin && fx <= midX + margin &&
+            fz >= midZ - margin && fz <= midZ + margin &&
+            fy >= minY && fy <= maxY)
+            return true;
+    }
+    return false;
+}
+
 bool WorldManager::GetTarget(const Camera& camera, int reach, BlockPos& hit,
                              BlockPos& face, BlockType& type) const {
     if (!Raycast(camera, reach, hit, face)) return false;
@@ -347,6 +390,15 @@ bool WorldManager::Raycast(const Camera& camera, int reach,
 
     while (t <= static_cast<float>(reach)) {
         if (GetBlockAt(x, y, z) != BlockType::Air) {
+            hit = {x, y, z};
+            place = {lastX, lastY, lastZ};
+            return true;
+        }
+
+        // Solid props (trees, bushes, rocks) block the ray the same way a
+        // block does: the ray stops at the cell the prop occupies and the
+        // placement goes into the air cell just before it.
+        if (PropAt(x, y, z)) {
             hit = {x, y, z};
             place = {lastX, lastY, lastZ};
             return true;

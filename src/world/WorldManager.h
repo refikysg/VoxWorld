@@ -80,6 +80,7 @@ private:
     // ---- Edit + light plumbing ------------------------------------------
     std::shared_ptr<const EditMap> CurrentEdits() const;
     bool Raycast(const Camera& camera, int reach, BlockPos& hit, BlockPos& place) const;
+    bool PropAt(int wx, int wy, int wz) const;
     bool EditBlock(int wx, int wy, int wz, BlockType type);
     void RelightAround(int wx, int wy, int wz);
     void RelightChunk(LoadedChunk& lc, const EditMap& edits);

@@ -65,5 +65,8 @@ Model PickVariant(Kind kind, uint32_t hash);
 
 bool IsTree(Model model);
 bool IsRock(Model model);
+// Trunks, bushes and rocks block block-placement ray-casts.  Trees count as
+// solid through their whole trunk column; ground cover never does.
+bool IsSolidProp(Model model);
 
 } // namespace Foliage

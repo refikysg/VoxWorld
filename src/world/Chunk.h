@@ -105,6 +105,12 @@ private:
     int m_foliageCellX = 0x7FFFFFFF;
     int m_foliageCellZ = 0x7FFFFFFF;
 
+public:
+    // Decorative props owned by this chunk (already in world space).  Trees,
+    // bushes and rocks are sold for placement ray-casts in WorldManager.
+    const std::vector<Foliage::Placement>& GetFoliage() const { return m_foliage; }
+private:
+
     static int BlockIndex(int x, int y, int z) {
         return y * (CHUNK_SIZE_X * CHUNK_SIZE_Z) + z * CHUNK_SIZE_X + x;
     }
