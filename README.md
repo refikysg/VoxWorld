@@ -223,6 +223,7 @@ VoxWorld/
 |-- CMakeLists.txt              # CMake build configuration
 |-- VERSION                     # Project version (single source of truth)
 |-- CHANGELOG.md                # Release notes
+|-- HANDOFF.md                  # State and open items for the next session
 |-- LICENSE                     # MIT License
 |-- README.md                   # Project documentation
 |-- ARCHITECTURE.md             # Module map, invariants, QA workflow
