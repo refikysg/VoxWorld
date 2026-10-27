@@ -12,6 +12,7 @@ add_executable(VoxWorld WIN32
     src/Renderer.cpp
     src/Camera.cpp
     src/Chunk.cpp
+    src/Foliage.cpp
     src/WorldManager.cpp
 )
 

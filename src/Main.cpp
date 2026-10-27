@@ -369,7 +369,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         return 0;
     }
 
-    WorldManager worldManager(renderer, 14);
+    // 16 chunks = 256 blocks of loaded radius.
+    WorldManager worldManager(renderer, 16);
     g_worldManager = &worldManager;
     renderer.SetTimeOfDay(startHour);
     if (startTour) {
@@ -378,9 +379,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         g_tourTimer = 0.0f;
     }
 
-    // Distant fog: reaches 100% opacity at 200 units, well before the 224-unit chunk boundary (14 chunks * 16 blocks)
-    // This makes newly loading chunks completely invisible as they pop into existence
-    renderer.SetFog(180.0f, 228.0f, DirectX::XMFLOAT4(0.50f, 0.72f, 1.00f, 1.0f));
+    // Fog is the only thing past this point.  Full opacity at 190 while the
+    // loaded world extends to 256 blocks: a 66-block margin, so a chunk always
+    // finishes loading long before it can emerge from the haze, and the fog
+    // colour matches the sky horizon exactly, so there is no seam.
+    renderer.SetFog(120.0f, 190.0f, DirectX::XMFLOAT4(0.50f, 0.72f, 1.00f, 1.0f));
 
     // Timing
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -428,13 +431,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         // Render
         renderer.BeginFrame(camera, dt);
         worldManager.Render(renderer);
+        // Voxel foliage shares the terrain pipeline and depth buffer.
+        renderer.DrawFoliage();
         renderer.DrawOverlay();
 
         ++totalFrames;
         if (!shotPath.empty() && !shotAttempted &&
             totalFrames >= shotFrame &&
             worldManager.GetPendingCount() == 0 &&
-            worldManager.GetLoadedChunkCount() > 400) {
+            worldManager.GetLoadedChunkCount() >= worldManager.GetRequiredChunkCount()) {
             shotAttempted = true;
             shotSaved = renderer.SaveScreenshot(shotPath);
         }
@@ -448,7 +453,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             g_tourTimer += dt;
             if (g_tourTimer > 1.6f &&
                 worldManager.GetPendingCount() == 0 &&
-                worldManager.GetLoadedChunkCount() > 400) {
+                worldManager.GetLoadedChunkCount() >= worldManager.GetRequiredChunkCount()) {
                 wchar_t fname[96];
                 swprintf_s(fname, L"tour_%02d_%s.bmp", g_tourIndex,
                            kTourStops[g_tourIndex].name);
@@ -467,7 +472,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
         if (benchmark) {
             if (!benchReady && worldManager.GetPendingCount() == 0 &&
-                worldManager.GetLoadedChunkCount() > 400) {
+                worldManager.GetLoadedChunkCount() >= worldManager.GetRequiredChunkCount()) {
                 benchReady = true;
                 benchRendered = 0;
                 benchElapsed = 0.0f;

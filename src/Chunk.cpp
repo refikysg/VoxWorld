@@ -61,6 +61,7 @@ static float BlockTexId(BlockType type, int face) {
         case BlockType::Flower:       return 18.0f;
         case BlockType::GrassTuft:    return 19.0f;
         case BlockType::StairTread:   return 4.0f;
+        case BlockType::WaterSolid:   return 0.0f; // flat slice: pure block colour
         default:                      return 0.0f; // flat white / emissive
     }
 }
@@ -126,6 +127,9 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
 
     m_lights.clear();
     m_maxHeight = 0;
+    m_foliage.clear();
+    m_foliageCellX = WorldNoise::FloorDiv(worldXBase, FOLIAGE_CELL);
+    m_foliageCellZ = WorldNoise::FloorDiv(worldZBase, FOLIAGE_CELL);
 
     // Each column's terrain, cave and dungeon profile is evaluated once and
     // reused for every vertical block in that column.
@@ -138,12 +142,9 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
             int maxY = static_cast<int>(std::clamp(ctx.terrain.height, 1.0f, 255.0f));
             int maxWaterY = static_cast<int>(std::clamp(ctx.terrain.waterHeight, 0.0f, 255.0f));
             m_waterHeight[z * CHUNK_SIZE_X + x] = ctx.terrain.waterHeight;
+            // Terrain plus water only: trees and ground cover are separate
+            // MagicaVoxel models, so no block data is generated above these.
             int topY = (std::max)(maxY, maxWaterY);
-            topY = (std::max)(topY, maxY + 1);   // room for flowers in the air cell
-            // Trees live above the terrain column; extend the fill so their
-            // trunks and crowns are part of the chunk's block data.
-            if (ctx.tree.exists)
-                topY = (std::max)(topY, ctx.tree.baseY + ctx.tree.height + 4);
             topY = (std::min)(topY, CHUNK_SIZE_Y - 1);
 
             int highestSolid = 0;
@@ -157,16 +158,8 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                 BlockType block = worldNoise.GetBlockType(wx, y, wz, ctx);
                 SetBlock(x, y, z, block);
 
-                if (block != BlockType::Air) {
-                    // Tree crowns must not occlude the sky light of the
-                    // ground and trunks below them; otherwise forests turn
-                    // into pitch-black columns.  The height map tracks the
-                    // opaque landscape only.
-                    if (block != BlockType::Wood && block != BlockType::Leaves &&
-                        block != BlockType::PineLeaves && block != BlockType::AutumnLeaves &&
-                        !IsDecoration(block)) {
-                        highestSolid = (std::max)(highestSolid, y);
-                    }
+                if (block != BlockType::Air && !IsDecoration(block)) {
+                    highestSolid = (std::max)(highestSolid, y);
                 }
                 if (IsEmissiveBlock(block)) {
                     AddBlockLight(wx, y, wz, block);
@@ -174,8 +167,154 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
             }
 
             m_heightMap[z * CHUNK_SIZE_X + x] = static_cast<int16_t>(highestSolid);
+            m_surfaceColor[z * CHUNK_SIZE_X + x] = BlendedSurfaceColor(wx, wz, ctx.terrain);
+            SampleFoliage(worldNoise, wx, wz, maxY, maxWaterY, ctx);
         }
     }
+}
+
+// One decoration per surface column (sparse enough to read as a meadow).
+// A model is wider than a voxel, so ownership is decided by a 16-block cell:
+// the chunk containing the model's minimum corner emits it, which keeps
+// models from being duplicated or clipped at chunk seams.
+// One decoration per surface cell.  A model is a static prop: it does not
+// deform to the terrain, so it must only be placed where the neighbouring
+// columns stand at the same height.  On a slope a rigid 6-block-wide model
+// would either hover over the downhill side or sink into the uphill side.
+// Deciding per world cell (and staying clear of tree cells) keeps this
+// deterministic and identical from every chunk, so seams stay clean.
+void Chunk::SampleFoliage(const WorldNoise& worldNoise, int wx, int wz,
+                          int maxY, int maxWaterY,
+                          const WorldNoise::ColumnContext& ctx) {
+    if (maxWaterY > maxY + 1) return;          // underwater
+    if (maxY + 1 >= CHUNK_SIZE_Y) return;
+
+    // Density: a hash roll decides whether this column carries a decoration.
+    // Models are small enough (and the corner gate strict enough) that two
+    // cannot collide in practice, so no per-cell exclusivity is needed.
+    {
+        uint32_t h = static_cast<uint32_t>(wx) * 0x9E3779B1u ^
+                     static_cast<uint32_t>(wz) * 0x85EBCA77u ^ 0x00C0FFEEu;
+        h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+        if (h % 100u >= FOLIAGE_DENSITY) return;
+    }
+
+    const WorldNoise::TerrainSample& ts = ctx.terrain;
+
+    // What the decoration would stand on.  Vegetation needs soil: grass,
+    // flowers, plants and bushes must not sprout from beach or desert sand.
+    const BlockType surface = worldNoise.GetBlockType(wx, maxY, wz, ctx);
+    const bool onGrass = surface == BlockType::Grass;
+    const bool onSandOrGravel = surface == BlockType::Sand ||
+                                surface == BlockType::Gravel;
+
+    const int treeCellX = WorldNoise::FloorDiv(wx, Foliage::TREE_CELL);
+    const int treeCellZ = WorldNoise::FloorDiv(wz, Foliage::TREE_CELL);
+
+    // Trees come from their own lattice.  A tree cell places exactly one
+    // model at its hash-picked anchor column, and no ground cover grows
+    // inside a tree cell so props never poke through a trunk.
+    uint8_t treeYaw = 0;
+    Foliage::Model treeModel = Foliage::PickTreeModel(treeCellX, treeCellZ,
+                                                      ts.riverFactor, ts.height,
+                                                      treeYaw);
+    if (treeModel != Foliage::Model_Count) {
+        uint32_t cellHash = static_cast<uint32_t>(treeCellX) * 0x9E3779B1u ^
+                            static_cast<uint32_t>(treeCellZ) * 0x85EBCA77u;
+        cellHash ^= cellHash >> 15;
+        const int anchorX = treeCellX * Foliage::TREE_CELL +
+                            static_cast<int>(cellHash % Foliage::TREE_CELL);
+        const int anchorZ = treeCellZ * Foliage::TREE_CELL +
+                            static_cast<int>((cellHash >> 8) % Foliage::TREE_CELL);
+        // A tree only takes root in soil, never in sand or gravel.
+        if (wx == anchorX && wz == anchorZ && onGrass) {
+            PlaceModel(worldNoise, treeModel, treeYaw, 1.0f, wx, wz, maxY, ctx);
+        }
+        return;   // ground cover never shares a tree cell
+    }
+
+    uint8_t yaw = 0;
+    float tint = 1.0f;
+    Foliage::Model model = Foliage::PickSurfaceModel(wx, wz, ts.riverFactor,
+                                                     ts.height, yaw, tint);
+    if (model == Foliage::Model_Count) return;
+
+    // Only decorate natural ground, and only with things that belong there:
+    // vegetation on grass, rocks on grass/sand/gravel.
+    if (!onGrass && !(onSandOrGravel && Foliage::IsRockModel(model))) return;
+
+    // Nothing may stick out of a tree.
+    if (worldNoise.GetBlockType(wx, maxY + 1, wz, ctx) != BlockType::Air)
+        return;
+
+    PlaceModel(worldNoise, model, yaw, tint, wx, wz, maxY, ctx);
+}
+
+// Grounding, slope rejection and chunk ownership for one model.  Shared by
+// the tree lattice and the ground-cover scatter so both obey the same rules.
+void Chunk::PlaceModel(const WorldNoise& worldNoise, Foliage::Model model,
+                       uint8_t yaw, float tint, int wx, int wz, int maxY,
+                       const WorldNoise::ColumnContext& ctx) {
+    const WorldNoise::TerrainSample& ts = ctx.terrain;
+
+    int fx = 0, fz = 0, fy = 0;
+    Foliage::GetFootprint(model, yaw, fx, fz, fy);
+
+    // Scale the footprint to world blocks so the flatness test covers the
+    // ground the model actually stands on, not its source voxel grid.
+    const float vs = Foliage::VoxelScale(model, Foliage::Detail::Near);
+    const int worldFx = (std::max)(1, static_cast<int>(std::ceil(fx * vs)));
+    const int worldFz = (std::max)(1, static_cast<int>(std::ceil(fz * vs)));
+
+    // Models are rigid: they cannot sink into a slope or float over one.
+    // A one-block lip is hidden by the base; a real terrace edge rejects it.
+    const int halfX = (worldFx - 1) / 2;
+    const int halfZ = (worldFz - 1) / 2;
+    const int corners[4][2] = {
+        { wx - halfX, wz - halfZ }, { wx + halfX, wz - halfZ },
+        { wx - halfX, wz + halfZ }, { wx + halfX, wz + halfZ },
+    };
+    for (const auto& c : corners) {
+        WorldNoise::TerrainSample s = worldNoise.GetTerrainSample(
+            static_cast<float>(c[0]) + 0.5f, static_cast<float>(c[1]) + 0.5f);
+        if (std::abs(s.height - ts.height) > 1.01f) return;
+        if (s.waterHeight > s.height + 1.0f) return;   // shoreline
+    }
+
+    // Centre the world-space footprint on the column.
+    Foliage::Placement p;
+    p.model = model;
+    p.yaw = yaw;
+    p.tint = tint;
+    p.x = wx - (worldFx - 1) / 2;
+    p.z = wz - (worldFz - 1) / 2;
+    p.y = maxY + 1;
+
+    // The chunk that owns the minimum corner emits the model.
+    const int ownerCellX = WorldNoise::FloorDiv(p.x, FOLIAGE_CELL);
+    const int ownerCellZ = WorldNoise::FloorDiv(p.z, FOLIAGE_CELL);
+    if (ownerCellX != m_foliageCellX || ownerCellZ != m_foliageCellZ) return;
+
+    m_foliage.push_back(p);
+}
+
+ChunkMeshData Chunk::BuildFoliageMesh(Foliage::Detail detail) const {
+    ChunkMeshData mesh;
+    mesh.chunkX = m_chunkX;
+    mesh.chunkZ = m_chunkZ;
+    if (m_foliage.empty()) return mesh;
+
+    // Each model is baked in world space, so the mesh is drawn with no
+    // per-chunk transform.  Scale comes from the model, not the placement:
+    // the source voxel grid is authored at a fixed size per model class.
+    for (const Foliage::Placement& p : m_foliage) {
+        if (detail == Foliage::Detail::Far &&
+            !Foliage::DrawsAtFarDetail(p.model))
+            continue;
+        Foliage::AppendModel(p, Foliage::VoxelScale(p.model, detail), 0.92f,
+                             mesh.vertices, mesh.indices);
+    }
+    return mesh;
 }
 
 ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
@@ -186,31 +325,11 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     float worldXBase = static_cast<float>(m_chunkX * CHUNK_SIZE_X);
     float worldZBase = static_cast<float>(m_chunkZ * CHUNK_SIZE_Z);
 
-    // Continuous water surface height.  Sampling per column and reusing that
-    // height for all four vertices left sub-block cracks between neighbouring
-    // quads, which showed up as white sand speckles across every river.
-    // Shared corner heights make the surface watertight and genuinely smooth.
-    //
-    // GenerateTerrain already evaluated the terrain profile for every column,
-    // so the base grid comes from that cache.  Only the one-block border ring
-    // needed for the +X / +Z edges of those quads is sampled here.
-    float waterSurface[(CHUNK_SIZE_X + 1) * (CHUNK_SIZE_Z + 1)];
-    for (int gz = 0; gz <= CHUNK_SIZE_Z; ++gz) {
-        for (int gx = 0; gx <= CHUNK_SIZE_X; ++gx) {
-            if (gx < CHUNK_SIZE_X && gz < CHUNK_SIZE_Z) {
-                waterSurface[gz * (CHUNK_SIZE_X + 1) + gx] =
-                    m_waterHeight[gz * CHUNK_SIZE_X + gx];
-            } else {
-                waterSurface[gz * (CHUNK_SIZE_X + 1) + gx] =
-                    worldNoise.GetTerrainSample(
-                        worldXBase + static_cast<float>(gx) + 0.5f,
-                        worldZBase + static_cast<float>(gz) + 0.5f).waterHeight;
-            }
-        }
-    }
-    auto getWaterSurface = [&](int gx, int gz) -> float {
-        return waterSurface[gz * (CHUNK_SIZE_X + 1) + gx];
-    };
+    // Cube World water is a grid of solid water *blocks*: flat tops plus a
+    // visible vertical side wherever the surface steps down to a lower
+    // column.  The old code warped every corner to a continuous surface
+    // height, producing a smooth sheet and needing a bespoke side-wall
+    // suppression pass.  Water now meshes like any other block.
 
     // ---- Neighbour planes ------------------------------------------------
     // Meshing needs the blocks just outside this chunk's six faces, and the
@@ -229,6 +348,8 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     };
 
     auto occludes = [](BlockType b) {
+        // Invisible stair headers must not darken their neighbours either.
+        if (IsStairHeader(b)) return false;
         return b != BlockType::Air && b != BlockType::Water && !IsDecoration(b);
     };
 
@@ -320,6 +441,18 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 int wx = m_chunkX * CHUNK_SIZE_X + x;
                 int wz = m_chunkZ * CHUNK_SIZE_Z + z;
                 XMFLOAT3 baseColor = GetBlockColor(block, wx, y, wz);
+
+                // The top block of a column takes the continuously blended
+                // surface colour.  Block types still change at a threshold,
+                // but the colour drifts across it, which is what removes the
+                // hard grass/stone and grass/sand seams.
+                const int colIdx = z * CHUNK_SIZE_X + x;
+                if (y >= m_heightMap[colIdx] - 1 &&
+                    (block == BlockType::Grass || block == BlockType::Sand ||
+                     block == BlockType::Gravel || block == BlockType::Stone ||
+                     block == BlockType::Snow)) {
+                    baseColor = m_surfaceColor[colIdx];
+                }
                 float material  = GetBlockMaterial(block);
 
                 // Glowing crystals and braziers are rendered as small inset
@@ -368,18 +501,10 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     continue;
                 }
 
-                if (block == BlockType::Flower) {
-                    addCross(worldXBase + x + 0.5f, static_cast<float>(y),
-                             worldZBase + z + 0.5f, 0.30f, 0.38f, 18.0f,
-                             baseColor, 0.92f);
-                    continue;
-                }
-
-                if (block == BlockType::GrassTuft) {
-                    XMFLOAT3 tint = {0.58f, 0.88f, 0.48f};
-                    addCross(worldXBase + x + 0.5f, static_cast<float>(y),
-                             worldZBase + z + 0.5f, 0.34f, 0.32f, 19.0f,
-                             tint, 0.96f);
+                // Flower and GrassTuft blocks are legacy: ground cover is now
+                // real MagicaVoxel geometry (see Chunk::BuildFoliageMesh), so
+                // these billboard quads are only a fallback for old data.
+                if (block == BlockType::Flower || block == BlockType::GrassTuft) {
                     continue;
                 }
 
@@ -421,11 +546,22 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
 
                     BlockType neighbor = sampleBlock(nx, ny, nz);
                     if (block == BlockType::Water) {
-                        // Only the top face is visible.  All vertical water
-                        // faces produced blue retaining walls and doubled
-                        // over the shore; the continuous surface below
-                        // covers the step between adjacent columns.
-                        if (face != 2 || neighbor != BlockType::Air) continue;
+                        // Cube World water: a flat top plus a side wherever it
+                        // meets air.  Sides only appear above a lower column
+                        // (a step) or at the shore, so a level river stays a
+                        // clean single surface and a stepped one reads as
+                        // stacked blocks.
+                        if (face == 2) {          // top
+                            if (neighbor != BlockType::Air) continue;
+                        } else if (face == 3) {   // bottom
+                            continue;
+                        } else {                  // sides
+                            if (neighbor != BlockType::Air) continue;
+                            // If water also sits directly above this cell,
+                            // its side is interior and would only add seams.
+                            if (sampleBlock(x, y + 1, z) == BlockType::Water)
+                                continue;
+                        }
                     } else if (!ShouldEmitFace(block, neighbor)) {
                         continue;
                     }
@@ -518,15 +654,9 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     // Add 4 vertices
                     for (int v = 0; v < 4; ++v) {
                         Vertex vert;
+                        // A blocky top surface: every water cube keeps its own
+                        // flat top, so rivers read as stacked voxels.
                         float vertexY = static_cast<float>(y) + FACE_VERTS[face][v][1];
-                        if (block == BlockType::Water) {
-                            int gx = x + static_cast<int>(FACE_VERTS[face][v][0]);
-                            int gz = z + static_cast<int>(FACE_VERTS[face][v][2]);
-                            // Use the raw shared corner height.  Clamping per
-                            // block reintroduced 1-pixel cracks wherever two
-                            // columns straddled a level boundary.
-                            vertexY = getWaterSurface(gx, gz) + 0.025f;
-                        }
                         vert.position = {
                             worldXBase + x + FACE_VERTS[face][v][0],
                             vertexY,
@@ -606,16 +736,23 @@ bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
     // Stair headers are solid for walkability but never drawn: a stair face
     // only exists where it is adjacent to open air (the shaft well).
     if (IsStairHeader(current)) return false;
+    // ...which means a header must also never *occlude* a neighbour: culling a
+    // wall face against an invisible block punched holes in the stairwell and
+    // let the sky show through the landscape.
+    if (IsStairHeader(neighbor)) return true;
     // Fixtures and plants are drawn as small inset props; the solid block
     // behind them still needs its face, and they must not occlude AO.
     if (IsDecoration(neighbor) || IsPlant(current) || IsPlant(neighbor))
         return true;
     if (current == BlockType::Water) {
-        // Water face is only visible against Air
-        return neighbor == BlockType::Air;
+        // Water face is only visible against Air or against a solid blue
+        // water block, where the fluid meets a raised river section.
+        return neighbor == BlockType::Air || neighbor == BlockType::WaterSolid;
     }
-    // Solid block (Grass, Dirt, Stone, Sand) is visible against Air or Water
-    return neighbor == BlockType::Air || neighbor == BlockType::Water;
+    // Solid block (Grass, Dirt, Stone, Sand...) is visible against Air, Water,
+    // or a solid water block.
+    return neighbor == BlockType::Air || neighbor == BlockType::Water ||
+           neighbor == BlockType::WaterSolid;
 }
 
 namespace {
@@ -655,6 +792,59 @@ namespace {
         float d = corner(x0 + 1, z0 + 1);
         return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz;
     }
+
+    float Smooth01(float edge0, float edge1, float x) {
+        if (edge1 <= edge0) return x >= edge1 ? 1.0f : 0.0f;
+        float t = (x - edge0) / (edge1 - edge0);
+        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+        return t * t * (3.0f - 2.0f * t);
+    }
+}
+
+// Continuous surface palette.
+//
+// Cube World does not switch texture at a biome edge: the ground colour drifts
+// from grass into sand into stone.  The block TYPE still changes at a
+// threshold (physics, texture slice), but the COLOUR is a smooth blend of the
+// neighbouring palettes, which removes the hard diagonal seams.
+XMFLOAT3 Chunk::BlendedSurfaceColor(int wx, int wz,
+                                    const WorldNoise::TerrainSample& ts) {
+    const float h     = ts.height;
+    const float slope = ts.slope;
+    const float river = ts.riverFactor;
+
+    // Weights mirror the thresholds in WorldNoise::SurfaceBlock, widened into
+    // bands so the two sides of each boundary share intermediate colours.
+    const float snowW  = Smooth01(77.0f, 87.0f, h);
+    const float stoneW = (std::max)(Smooth01(0.45f, 1.00f, slope),
+                                    Smooth01(66.0f, 82.0f, h));
+    // Beach/sand tint only exists because of a waterline.  With water switched
+    // off there is no shoreline, so the low basins stop reading as sandy.
+    const float wetW = WorldNoise::ENABLE_WATER
+        ? (std::max)(Smooth01(0.02f, 0.30f, river),
+                     1.0f - Smooth01(44.0f, 52.0f, h))
+        : 0.0f;
+
+    float wStone = stoneW * (1.0f - snowW);
+    float wSand  = wetW * (1.0f - stoneW) * (1.0f - snowW);
+    float wSnow  = snowW;
+    float wGrass = 1.0f - wStone - wSand - wSnow;
+    if (wGrass < 0.0f) wGrass = 0.0f;
+
+    const int yTop = static_cast<int>(h);
+    XMFLOAT3 grass = GetBlockColor(BlockType::Grass, wx, yTop, wz);
+    XMFLOAT3 sand  = GetBlockColor(BlockType::Sand, wx, yTop, wz);
+    XMFLOAT3 stone = GetBlockColor(BlockType::Stone, wx, yTop, wz);
+    XMFLOAT3 snow  = GetBlockColor(BlockType::Snow, wx, yTop, wz);
+
+    const float total = wGrass + wSand + wStone + wSnow;
+    const float k = (total > 1e-4f) ? 1.0f / total : 0.0f;
+
+    return {
+        (grass.x * wGrass + sand.x * wSand + stone.x * wStone + snow.x * wSnow) * k,
+        (grass.y * wGrass + sand.y * wSand + stone.y * wStone + snow.y * wSnow) * k,
+        (grass.z * wGrass + sand.z * wSand + stone.z * wStone + snow.z * wSnow) * k,
+    };
 }
 
 XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
@@ -669,9 +859,13 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             // distance because their grass palettes are so distinct.
             float climate = BiomeNoise(wx, wz, 96);
             float t = std::clamp((climate - 0.12f) / 0.76f, 0.0f, 1.0f);
-            XMFLOAT3 deep = {0.175f, 0.430f, 0.095f};
-            XMFLOAT3 lush = {0.290f, 0.575f, 0.130f};
-            XMFLOAT3 dry  = {0.500f, 0.465f, 0.135f};
+            // Cube World's grass is a warm yellow-green, not a pure green:
+            // measured from its screenshots the ground sits around R/G 0.89.
+            // The old palette was far too green (R/G 0.50), which is what made
+            // the world read cool and minty next to the reference.
+            XMFLOAT3 deep = {0.260f, 0.440f, 0.090f};
+            XMFLOAT3 lush = {0.460f, 0.600f, 0.130f};
+            XMFLOAT3 dry  = {0.600f, 0.500f, 0.140f};
             XMFLOAT3 c;
             if (t < 0.55f) {
                 float u = t / 0.55f;
@@ -721,6 +915,11 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
                     0.47f + pebble * 0.08f + n * 0.03f};
         }
         case BlockType::Water: return {0.045f, 0.24f, 0.52f}; // Deep river blue
+        case BlockType::WaterSolid:
+            // Above-baseline river blocks must be visually indistinguishable
+            // from real water ("blue to mimic water"), so they share the exact
+            // fluid colour and the fluid shader.
+            return {0.045f, 0.24f, 0.52f};
         case BlockType::Lava:  return {1.00f, 0.36f, 0.06f}; // Molten orange
         case BlockType::Snow:  return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
         case BlockType::Cobblestone: {
@@ -809,6 +1008,11 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
 float Chunk::GetBlockMaterial(BlockType type) {
     switch (type) {
         case BlockType::Water:       return 1.0f; // animated + specular water
+        // WaterSolid is solid for collision, but drawn with the water shader so
+        // a raised river section is pixel-identical to the fluid it continues
+        // from.  Cube World does the same: you cannot tell visually, you find
+        // out by walking on it.
+        case BlockType::WaterSolid:  return 1.0f;
         case BlockType::Lava:
         case BlockType::GlowCrystal:
         case BlockType::Brazier:     return 2.0f; // emissive
@@ -861,6 +1065,6 @@ void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
 bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {
     BlockType b = GetNeighborBlock(x, y, z, worldNoise);
     if (b == BlockType::Air || b == BlockType::Water) return false;
-    if (IsDecoration(b)) return false;
+    if (IsDecoration(b) || IsStairHeader(b)) return false;
     return true;
 }

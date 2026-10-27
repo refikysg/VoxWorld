@@ -73,7 +73,10 @@ void WorldManager::GatherLights(const Camera& camera) {
 
 void WorldManager::Render(Renderer& renderer) {
     // Process completed meshes (GPU upload) - 8 uploads per frame for fast streaming
-    ProcessCompletedMeshes(renderer, 8);
+    // Uploads are cheap now (a chunk meshes in ~4 ms on a worker), so drain
+    // far more per frame.  This is what stops visible gaps appearing when the
+    // player glides quickly into fresh terrain.
+    ProcessCompletedMeshes(renderer, 24);
 
     // Conservative culling: reject chunks well behind the camera.  A full
     // plane frustum test was tried but the matrix handed to DirectXMath's
@@ -81,6 +84,12 @@ void WorldManager::Render(Renderer& renderer) {
     // still saves all geometry behind the player.
     const DirectX::XMFLOAT3 eye = renderer.GetCameraPosition();
     const DirectX::XMFLOAT3 fwd = renderer.GetCameraForward();
+
+    // Foliage picks its detail level per chunk from the camera distance.
+    // Both levels are already on the GPU, so this is only a sort of buffer
+    // handles: no meshing, no allocation churn between frames.
+    RebuildFoliageBatches(renderer);
+
     for (auto& [key, lc] : m_loadedChunks) {
         const float cx = static_cast<float>(lc.chunk->GetChunkX() * CHUNK_SIZE_X) + 8.0f;
         const float cz = static_cast<float>(lc.chunk->GetChunkZ() * CHUNK_SIZE_Z) + 8.0f;
@@ -91,6 +100,42 @@ void WorldManager::Render(Renderer& renderer) {
         if (behind < -18.0f && side > 24.0f * 24.0f) continue;
         renderer.DrawChunk(lc.gpuData);
     }
+}
+
+void WorldManager::RebuildFoliageBatches(Renderer& renderer) {
+    // Share GPU buffer handles (they are owned by the chunk entries; copying
+    // a ComPtr only bumps a refcount).  Detail level is chosen by distance,
+    // and chunks behind the camera are skipped like the terrain is.
+    const DirectX::XMFLOAT3 eye = renderer.GetCameraPosition();
+    const DirectX::XMFLOAT3 fwd = renderer.GetCameraForward();
+
+    // Detail threshold, in chunks.  Matched to the fog start distance so the
+    // near/far foliage switch happens inside heavy haze, never in plain view.
+    constexpr float kNearChunks = 8.0f;
+    const float nearSq = (kNearChunks * CHUNK_SIZE_X) * (kNearChunks * CHUNK_SIZE_X);
+
+    m_foliageNear.clear();
+    m_foliageFar.clear();
+    m_foliageNear.reserve(m_loadedChunks.size());
+
+    for (auto& [key, lc] : m_loadedChunks) {
+        const bool haveNear = lc.foliageNear.indexCount != 0;
+        const bool haveFar  = lc.foliageFar.indexCount != 0;
+        if (!haveNear && !haveFar) continue;
+
+        const float cx = static_cast<float>(lc.chunk->GetChunkX() * CHUNK_SIZE_X) + 8.0f;
+        const float cz = static_cast<float>(lc.chunk->GetChunkZ() * CHUNK_SIZE_Z) + 8.0f;
+        const float dx = cx - eye.x;
+        const float dz = cz - eye.z;
+        const float distSq = dx * dx + dz * dz;
+        if (dx * fwd.x + dz * fwd.z < -18.0f && distSq > 24.0f * 24.0f) continue;
+
+        if (distSq <= nearSq && haveNear) m_foliageNear.push_back(lc.foliageNear);
+        else if (haveFar)                 m_foliageFar.push_back(lc.foliageFar);
+    }
+
+    renderer.SetFoliageBatches(std::move(m_foliageNear),
+                               std::move(m_foliageFar));
 }
 
 void WorldManager::RequestChunkLoads(int playerCX, int playerCZ) {
@@ -141,12 +186,22 @@ void WorldManager::RequestChunkLoads(int playerCX, int playerCZ) {
             // Build mesh (CPU-side vertex/index data)
             ChunkMeshData meshData = chunk->BuildMesh(m_worldNoise);
 
+            // Voxel foliage is meshed here too, on the same worker thread, so
+            // the main thread only ever uploads buffers.
+            // Both detail levels are built up front.  Switching LODs at
+            // runtime then only chooses which buffer to draw, so props never
+            // pop in when the camera moves.
+            ChunkMeshData foliageNear = chunk->BuildFoliageMesh(Foliage::Detail::Near);
+            ChunkMeshData foliageFar  = chunk->BuildFoliageMesh(Foliage::Detail::Far);
+
             // Push to completed queue
             {
                 std::lock_guard lock(m_completedMutex);
                 CompletedMesh cm;
-                cm.chunk    = std::move(chunk);
-                cm.meshData = std::move(meshData);
+                cm.chunk        = std::move(chunk);
+                cm.meshData       = std::move(meshData);
+                cm.foliageNear    = std::move(foliageNear);
+                cm.foliageFar     = std::move(foliageFar);
                 m_completedMeshes.push(std::move(cm));
             }
         });
@@ -169,8 +224,16 @@ void WorldManager::ProcessCompletedMeshes(Renderer& renderer, int maxUploads) {
         m_pendingChunks.erase(key);
 
         LoadedChunk lc;
-        lc.chunk   = std::move(cm.chunk);
+        lc.chunk = std::move(cm.chunk);
         lc.gpuData = renderer.CreateChunkBuffers(cm.meshData.vertices, cm.meshData.indices);
+        if (!cm.foliageNear.indices.empty()) {
+            lc.foliageNear = renderer.CreateChunkBuffers(cm.foliageNear.vertices,
+                                                         cm.foliageNear.indices);
+        }
+        if (!cm.foliageFar.indices.empty()) {
+            lc.foliageFar = renderer.CreateChunkBuffers(cm.foliageFar.vertices,
+                                                        cm.foliageFar.indices);
+        }
         m_loadedChunks[key] = std::move(lc);
 
         ++uploaded;

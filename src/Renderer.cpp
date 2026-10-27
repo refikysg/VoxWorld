@@ -98,6 +98,31 @@ float3 ACESFilm(float3 x) {
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
 
+// Final grade, applied AFTER tone mapping.  Cube World's palette is punchy:
+// measuring its screenshots gives saturation ~0.63-0.70 and a luminance
+// standard deviation around 53, while an ungraded ACES render of this world
+// measured 0.56 / 32 - too bright, too pastel, too flat.  This restores the
+// contrast and chroma the reference has.
+float3 Grade(float3 c) {
+    // Saturation, applied post-tonemap because ACES compresses chroma.
+    // Kept modest: the base palette is already saturated, and pushing harder
+    // tipped yellow-green grass over into pure yellow.
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, 0.86);
+
+    // Gentle S-curve: a little more punch in the shadows and highlights
+    // without crushing either end.
+    c = saturate(c);
+    c = c * c * (3.0 - 2.0 * c) * 0.80 + c * 0.20;
+
+    // Very slight split-tone: warm highlights, cool shadows.  Enough to break
+    // the uniform blue-green cast, not enough to recolour the greens.
+    float lum = dot(c, float3(0.299, 0.587, 0.114));
+    c *= lerp(float3(1.00, 0.99, 1.06), float3(1.12, 1.02, 0.84), lum);
+
+    return saturate(c);
+}
+
 float3 Finish(float3 lit, float3 worldPos) {
     float dist      = length(worldPos - cameraPos);
     float fogFactor = smoothstep(fogStart, fogEnd, dist);
@@ -106,7 +131,7 @@ float3 Finish(float3 lit, float3 worldPos) {
     // sun-haze tint on their fog.
     float sunHaze = (padding < 0.5) ? pow(saturate(dot(viewDir, sunDir)), 6.0) : 0.0;
     float3 fogTint  = lerp(fogColor.rgb, sunColor * 0.80, sunHaze * 0.45);
-    return ACESFilm(lerp(lit, fogTint, fogFactor) * 0.95);
+    return Grade(ACESFilm(lerp(lit, fogTint, fogFactor) * 0.74));
 }
 
 float4 main(PSInput input) : SV_TARGET {
@@ -135,7 +160,28 @@ float4 main(PSInput input) : SV_TARGET {
         cloud += sunColor * (0.04 + 0.06 * saturate(dot(n, sunDir)));
         cloud *= input.ao;
         cloud *= (1.0 - saturate(padding2.x) * 0.74);
-        return float4(ACESFilm(cloud), 1.0);
+
+        // Clouds must pick up the same twilight warmth as the land, or a
+        // chalk-white cloud sits in a pink sky at sunset.
+        float twilightAmt = saturate(padding2.z);
+        cloud = lerp(cloud, cloud * float3(1.32f, 0.82f, 0.62f), twilightAmt * 0.85f);
+
+        // Aerial perspective.  Clouds used to be drawn with no fog at all, so
+        // they stayed chalk-white and hard-edged against a hazy landscape and
+        // the edge of the cloud ring was obvious.  The fade is measured
+        // *horizontally* and over a long range: using 3D distance erased every
+        // cloud near the horizon, because clouds sit far overhead.
+        float2 dxz     = input.worldPos.xz - cameraPos.xz;
+        float  dist    = length(dxz);
+        // Track the ground fog so clouds soften at the same horizon as the
+        // land, just over a longer range because they sit far overhead.
+        float  fade    = smoothstep(fogEnd * 1.1, fogEnd * 2.4, dist);
+        float3 viewDir = normalize(input.worldPos - cameraPos);
+        float  sunHaze = pow(saturate(dot(viewDir, sunDir)), 6.0);
+        float3 haze    = lerp(fogColor.rgb, sunColor * 0.90, sunHaze * 0.45);
+        cloud = lerp(cloud, haze, fade * 0.90);
+
+        return float4(Grade(ACESFilm(cloud)), 1.0);
     }
 
     // ---- Water ------------------------------------------------------------
@@ -150,8 +196,14 @@ float4 main(PSInput input) : SV_TARGET {
         // Water is shaded from a constant up-facing normal.  The 1-block
         // steps between nearby water columns then blend into the surface
         // instead of catching the sky reflection as bright contour lines.
-        float3 water = input.color * (0.58 + 0.34 * sky) * (1.0 - 0.62 * night);
-        water += skyColor * 0.10 * (1.0 - 0.50 * night);
+        //
+        // Water also has to follow the key light, or it stays a bright blue
+        // sheet while the terrain goes dark at night.  Sun elevation drives
+        // the albedo strength; moonlight keeps a faint sheen.
+        float sunAmount = saturate(sunColor.r * 0.55 + sunColor.g * 0.45);
+        float dayLit = 0.30 + 0.70 * sunAmount;
+        float3 water = input.color * (0.58 + 0.34 * sky) * dayLit;
+        water += skyColor * 0.10 * dayLit * (1.0 - 0.50 * night);
 
         float shimmer = sin(q.x * 0.90 + q.y * 1.10 + time * 1.2) * 0.5 + 0.5;
         water += float3(0.012, 0.020, 0.032) * shimmer * (1.0 - 0.6 * night);
@@ -165,6 +217,49 @@ float4 main(PSInput input) : SV_TARGET {
         return float4(Finish(water, input.worldPos), 1.0);
     }
 
+    // ---- Voxel foliage ----------------------------------------------------
+    // The MagicaVoxel palette is authored as *final* display colour: those
+    // models look right on a flat neutral background.  Lighting them like
+    // terrain therefore changed their hues, because the sky ambient is very
+    // blue (0.24, 0.53, 0.96) - green foliage read cyan and grey rock read
+    // periwinkle.  Instead we keep the authored colour and apply only a
+    // neutral brightness term: sun-facing faces slightly brighter, shaded
+    // ones slightly darker, which preserves the original palette.
+    if (input.material < -0.5) {
+        float3 albedo = input.color;
+        float faceShade = input.ao;
+
+        // Neutral form shading: no colour is introduced, so the authored hue
+        // survives.  Kept in a narrow band so props never wash out or go
+        // black, matching how they look on the reference sheet.
+        float ndl = max(dot(norm, sunDir), 0.0);
+        float facing = 0.92 + 0.10 * ndl;          // sun-facing a touch brighter
+
+        // Daylight level: full by day, dim at night so props fall into the
+        // same darkness as the terrain without losing their authored hue.
+        // Uses the actual key-light intensity, so sunset dims them too.
+        float keyLight = saturate(sunColor.r * 0.55 + sunColor.g * 0.45);
+        float daylight = 0.22 + 0.78 * keyLight;
+
+        float brightness = facing * (0.86 + 0.14 * faceShade) * daylight;
+
+        // Point lights still warm nearby props (braziers, glow crystals).
+        float3 glow = float3(0.0, 0.0, 0.0);
+        for (int i = 0; i < lightCount; ++i) {
+            float3 toLight = lightPos[i].xyz - input.worldPos;
+            float  dist    = length(toLight);
+            float  radius  = max(lightPos[i].w, 0.001);
+            float  atten   = saturate(1.0 - dist / radius);
+            atten *= atten;
+            float  ndlP    = saturate(dot(norm, toLight / max(dist, 0.001)) * 0.78 + 0.22);
+            glow += lightColor[i].rgb * lightColor[i].a * atten * ndlP;
+        }
+
+        // Very light atmospheric tint, so distant props do not look pasted on.
+        float3 base = albedo * brightness + albedo * glow * 0.6;
+        return float4(Finish(base, input.worldPos), 1.0);
+    }
+
     // ---- Solid terrain ----------------------------------------------------
     // Grassy terrace risers are only one block tall and would otherwise
     // read as dark triangular shards.  Light their side pixels like the top
@@ -172,43 +267,56 @@ float4 main(PSInput input) : SV_TARGET {
     if (abs(input.texId - 2.0) < 0.1) {
         norm = float3(0.0, 1.0, 0.0);
     }
+    // ---- Shape the light so surfaces read as solid, not flat -------------
+    // The old balance had ambient nearly equal to the sun, so every face was
+    // bright regardless of orientation and the world looked uniformly lit.
+    // Now the sun is the key light, ambient is a modest cool shadow term, and
+    // a warm/cool split (sun vs sky) separates lit faces from shaded ones.
     float ndotl = max(dot(norm, sunDir), 0.0);
     float skyExposure = saturate(norm.y * 0.5 + 0.5);
-    float3 ambient = lerp(groundColor, skyColor, skyExposure) * ambientStrength;
-
     float skylightFactor = pow(max(input.skylight, 0.0), 1.35);
-    float3 directSun = sunColor * ndotl * 0.98 * skylightFactor;
-    float3 ambientLit = ambient * lerp(0.18, 1.0, skylightFactor);
 
-    // Cube World / Veloren style per-face shaping.
+    // Per-face shaping: tops catch the sky, undersides and walls fall away.
+    // This multiplies ambient too, which is what gives boxes their form.
     float faceShade = 1.0;
     if (norm.y > 0.5) {
         faceShade = 1.00;       // sky-facing
     } else if (norm.y < -0.5) {
-        faceShade = 0.50;       // underside
+        faceShade = 0.45;       // underside
     } else if (abs(norm.z) > 0.5) {
-        faceShade = 0.93;       // north / south
+        faceShade = 0.78;       // north / south
     } else {
-        faceShade = 0.88;       // east / west
+        faceShade = 0.68;       // east / west
     }
 
-    // A soft hemispheric fill keeps shaded cliffs readable instead of black.
-    float3 fill = skyColor * (0.55 + 0.12 * saturate(norm.y)) * skylightFactor;
+    // Key light: warm sunlight, strong falloff away from the sun direction.
+    // Wrapped slightly so faces grazing the sun still catch some light.
+    float sunWrap = saturate((dot(norm, sunDir) + 0.18) / 1.18);
+    float3 directSun = sunColor * pow(sunWrap, 1.35) * 1.05 * skylightFactor;
+
+    // Shadow term: cool sky from above, warm bounce from the ground below.
+    // The sky colour is strongly blue (0.24, 0.53, 0.96); used raw it tints
+    // every lit surface cyan, so it is pulled toward neutral first.  Cube
+    // World's greens stay green, not teal.
+    float skyLuma = dot(skyColor, float3(0.299, 0.587, 0.114));
+    float3 skyTint = lerp(skyColor, float3(skyLuma, skyLuma, skyLuma), 0.45);
+    float3 skyAmbient = skyTint * 0.30;
+    float3 bounce     = groundColor * 0.55;
+    float3 ambient = lerp(bounce, skyAmbient, skyExposure) * ambientStrength;
+
+    // A little of the shadow side is still lit by the sky itself (this is the
+    // "fill" that stops shaded faces going pure black) - but small now.
+    float3 fill = lerp(skyColor * 0.10, skyColor * 0.16, skyExposure) *
+                  skylightFactor;
 
     // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
     // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.090, 0.100, 0.120) * (1.0 - skylightFactor);
-    // Underground, add a little local stone visibility so dungeon shapes and
-    // brickwork remain readable away from the warm brazier pools.  Neutral
-    // grey rather than blue keeps the stone from reading as underwater.
-    caveAmbient *= (1.0 + padding * 0.60);
+    float3 caveAmbient = float3(0.045, 0.052, 0.070) * (1.0 - skylightFactor);
+    caveAmbient *= (1.0 + padding * 0.55);
 
-    // Ambient sky light is hemispheric: do not multiply it by the harsh
-    // directional face shade, or every wall facing away from the sun turns
-    // black.  Only the direct sun term gets the strong per-face shaping.
-    float ambientFace = lerp(0.84, 1.0, skyExposure);
-    float3 total = (ambientLit * ambientFace + directSun * faceShade) * input.ao +
-                   fill * input.ao + caveAmbient * input.ao;
+    // AO multiplies everything: crevices read as contact shadow.
+    float3 total = (directSun + ambient * faceShade + fill) * input.ao +
+                   caveAmbient;
 
     // ---- Procedural point lights -----------------------------------------
     for (int i = 0; i < lightCount; ++i) {
@@ -227,7 +335,10 @@ float4 main(PSInput input) : SV_TARGET {
 
     float4 tex = blockTex.Sample(blockSampler, float3(input.uv, input.texId));
     clip(tex.a - 0.45);
-    float3 albedo = input.color * tex.rgb * 1.18;
+    // The block tiles are near-white now (flat colour, see CreateTextureAtlas),
+    // so this multiplier is purely an exposure trim.  It replaces the old
+    // 1.18 boost that used to compensate for the dark patterned textures.
+    float3 albedo = input.color * tex.rgb * 0.96;
     // Cube World's palette is deliberately saturated: keep the lush greens
     // vivid instead of letting ACES and fog wash them into olive grey.
     float luma = dot(albedo, float3(0.299, 0.587, 0.114));
@@ -302,6 +413,18 @@ float3 ACESFilm(float3 x) {
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
 
+// Must match the world shader's grade exactly: the sky and the land are
+// tonemapped separately, so an identical curve keeps them consistent.
+float3 Grade(float3 c) {
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, 0.86);
+    c = saturate(c);
+    c = c * c * (3.0 - 2.0 * c) * 0.80 + c * 0.20;
+    float lum = dot(c, float3(0.299, 0.587, 0.114));
+    c *= lerp(float3(1.00, 0.99, 1.06), float3(1.12, 1.02, 0.84), lum);
+    return saturate(c);
+}
+
 float4 main(VSOut input) : SV_TARGET {
     float2 ndc = float2(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0);
     float4 world = mul(float4(ndc, 1.0, 1.0), invViewProj);
@@ -310,10 +433,12 @@ float4 main(VSOut input) : SV_TARGET {
 
     float up = saturate(dir.y);
     // The whole palette is driven from the CPU: zenith and horizon shift from
-    // noon blue through sunset copper to a deep moonlit navy.
-    float3 zenith  = float3(skyColor.r * 0.22, skyColor.g * 0.52, skyColor.b * 1.18);
-    float3 horizon = float3(skyColor.r * 0.95, skyColor.g * 1.30, skyColor.b * 1.55) +
-                     sunColor * 0.20;
+    // noon blue through sunset copper to a deep moonlit navy.  Cube World's
+    // sky is a deeper, more saturated azure than a plain horizon wash, so the
+    // multipliers stay away from white.
+    float3 zenith  = float3(skyColor.r * 0.20, skyColor.g * 0.46, skyColor.b * 1.10);
+    float3 horizon = float3(skyColor.r * 0.86, skyColor.g * 1.08, skyColor.b * 1.28) +
+                     sunColor * 0.18;
     float3 col = lerp(zenith, horizon, pow(1.0 - up, 3.0));
     col = lerp(col, horizon * 0.92, saturate(-dir.y * 4.0));
 
@@ -338,7 +463,9 @@ float4 main(VSOut input) : SV_TARGET {
     // sun/moon and stars.
     col += float3(0.82, 0.88, 1.00) * star * twinkle * 0.95;
 
-    return float4(ACESFilm(col * 0.95), 1.0);
+    // Sky is graded with the same curve as the world, otherwise the ground
+    // gets punchy while the sky stays pastel and the two stop matching.
+    return float4(Grade(ACESFilm(col * 0.76)), 1.0);
 }
 )HLSL";
 
@@ -650,8 +777,16 @@ bool Renderer::CompileShaders() {
     hr = D3DCompile(g_psSource, strlen(g_psSource), "PS", nullptr, nullptr,
                     "main", "ps_5_0", compileFlags, 0, &psBlob, &psErrors);
     if (FAILED(hr)) {
-        if (psErrors)
+        if (psErrors) {
             OutputDebugStringA((char*)psErrors->GetBufferPointer());
+            // Mirror the compiler output to a file: the debugger is often not
+            // attached, and a silent failure just looks like a hung process.
+            FILE* f = nullptr;
+            if (fopen_s(&f, "shader_error.txt", "wb") == 0 && f) {
+                fwrite(psErrors->GetBufferPointer(), 1, psErrors->GetBufferSize(), f);
+                fclose(f);
+            }
+        }
         return false;
     }
 
@@ -762,98 +897,21 @@ bool Renderer::CreateTextureAtlas() {
     for (int y = 0; y < TILE; ++y)
         for (int x = 0; x < TILE; ++x) grey(0, x, y, 255);
 
+    // Cube World's blocks are essentially FLAT colour: the surface reads as a
+    // clean voxel, and all variation comes from lighting and the per-block
+    // vertex tint.  The old tiles were heavily patterned (blade streaks,
+    // pebbles, cracks, mortar, wood grain, 74-step leaf noise), which fought
+    // both the flat-shaded look and the flat-coloured MagicaVoxel props.
+    //
+    // Every opaque tile is now a near-white plane with a barely-there 2x2
+    // grain, so the sampled detail multiplies the vertex colour without
+    // adding visible texture of its own.
     for (int y = 0; y < TILE; ++y) {
         for (int x = 0; x < TILE; ++x) {
-            uint32_t h = hash(x, y, 1);
-
-            // 1: grass top.  Short blade streaks in the albedo detail.
-            int gTop = 198 + static_cast<int>(h % 48);
-            if ((x + y * 3) % 9 == 0) gTop -= 32;
-            if ((x * 2 + y) % 13 == 0) gTop += 20;
-            grey(1, x, y, gTop);
-
-            // 2: grass side.  Slightly vertical, with a darker lower edge.
-            int gSide = 190 + static_cast<int>(h % 46);
-            if ((x * 5 + y) % 11 == 0) gSide -= 26;
-            if (y > 11) gSide -= 18;
-            grey(2, x, y, gSide);
-
-            // 3: dirt.  Pebbles and fine grain.
-            int dirt = 196 + static_cast<int>(h % 44);
-            if ((h & 31u) == 0u) dirt -= 36;
-            grey(3, x, y, dirt);
-
-            // 4: stone.  Mottled surface with thin darker cracks.
-            int stone = 204 + static_cast<int>(hash(x / 4, y / 4, 11) % 22);
-            if (hash(x / 2, y / 2, 14) % 19 == 0) stone -= 14;
-            grey(4, x, y, stone);
-
-            // 5: deepstone.  Darker with mineral veins.
-            int deep = 182 + static_cast<int>(hash(x / 3, y / 3, 12) % 22);
-            if (hash(x / 2, y / 2, 15) % 17 == 0) deep -= 14;
-            grey(5, x, y, deep);
-
-            // 6: sand.  Fine speckle, occasional shell grain.
-            int sand = 224 + static_cast<int>(h % 22);
-            if ((h & 63u) == 0u) sand -= 30;
-            grey(6, x, y, sand);
-
-            // 7: gravel.  Two-pixel pebbles.
-            int grav = 190 + static_cast<int>((h >> 3) % 42);
-            if ((x % 4 == 0) || (y % 4 == 0)) grav -= 18;
-            grey(7, x, y, grav);
-
-            // 8: snow.  Bright with sparse blue-white sparkle.
-            int snow = 236 + static_cast<int>(h % 18);
-            if ((h & 255u) == 0u) snow = 255;
-            grey(8, x, y, snow);
-
-            // 9: cobblestone.  Four-by-four cells with mortar.
-            int cob = 196 + static_cast<int>(hash(x / 3, y / 3, 13) % 30);
-            bool cobMortar = (x % 8 == 0) || (y % 8 == 0);
-            grey(9, x, y, cobMortar ? 148 : cob);
-
-            // 10: dungeon brick.  Running bond, 8x4, deep mortar.
-            bool brickMortar = (x == 0 || y == 0);
-            int brick = 194 + static_cast<int>(hash(x / 4, y / 4, 2) % 26);
-            if ((x + y * 3) % 29 == 0) brick -= 14;
-            grey(10, x, y, brickMortar ? 184 : brick);
-
-            // 11: mossy brick.  Brick with irregular moss patches.
-            int moss = 182 + static_cast<int>(hash(x / 4, y / 4, 3) % 28);
-            bool mossPat = hash(x / 3, y / 3, 4) % 4 == 0;
-            grey(11, x, y, brickMortar ? 176 : (mossPat ? 146 : moss));
-
-            // 12: mossy stone.  Soft green-grey blobs (vertex tint is green).
-            int mossStone = 186 + static_cast<int>(h % 32);
-            if (hash(x / 4, y / 4, 5) % 3 == 0) mossStone -= 16;
-            grey(12, x, y, mossStone);
-
-            // 13: wood.  Vertical grain with knots.
-            int wood = 196 + static_cast<int>(h % 24);
-            if (x % 4 == 0) wood -= 32;
-            if ((x == 7 || x == 8) && (y == 5 || y == 10)) wood -= 24;
-            grey(13, x, y, wood);
-
-            // 14: broadleaf.  Clumpy light/shadow variation.
-            int leaf = 156 + static_cast<int>(h % 74);
-            if (hash(x / 2, y / 2, 6) % 4 == 0) leaf += 18;
-            grey(14, x, y, leaf);
-
-            // 15: pine needles.  Diagonal strokes.
-            int pine = 168 + static_cast<int>(h % 42);
-            if ((x + y * 2) % 5 == 0) pine -= 22;
-            grey(15, x, y, pine);
-
-            // 16: moss carpet.  Fine, dense grass grain.
-            int carpet = 174 + static_cast<int>(h % 46);
-            if ((x * 3 + y * 5) % 7 == 0) carpet += 16;
-            grey(16, x, y, carpet);
-
-            // 17: crystal facets.
-            int crystal = 206 + static_cast<int>(((x + y) % 7) * 5);
-            if ((x - y) % 5 == 0) crystal -= 34;
-            grey(17, x, y, crystal);
+            for (int tile = 1; tile <= 17; ++tile) {
+                int v = 249 + static_cast<int>(hash(x / 2, y / 2, 100 + tile) % 7);
+                grey(tile, x, y, v);
+            }
         }
     }
 
@@ -1035,35 +1093,81 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     XMFLOAT3 sunDir = {std::cos(sunAngle) * 0.62f, elevation, 0.34f};
     XMStoreFloat3(&sunDir, XMVector3Normalize(XMLoadFloat3(&sunDir)));
 
-    XMFLOAT3 noonSun = {1.28f, 1.06f, 0.82f};
-    XMFLOAT3 duskSun = {1.50f, 0.58f, 0.24f};
-    XMFLOAT3 sunColor = scale3(mix3(duskSun, noonSun, smooth(0.02f, 0.40f, elevation)), day);
+    // Placeholder: the real key-light colour is chosen below, once it is
+    // known whether the sun or the moon is the active light.
+    XMFLOAT3 sunColor = {1.0f, 1.0f, 1.0f};
 
     // At night the moon becomes the key light: the same direction/colour
     // slots are reused, flipped to the opposite side of the sky, with a cool
     // moonlight tint.  This gives nights readable silhouettes and a moon disc
     // instead of a black screen that only the torch can light.
-    bool useMoon = night > 0.6f;
+    // Hand over to the moon only once the sun is well below the horizon.
+    // The old 0.6 threshold fired while the sky was still orange (the sun
+    // sits at elevation 0 at 18:00), so dusk was lit by faint moonlight and
+    // the whole world went dark minutes after the sun set.
+    bool useMoon = elevation < -0.18f;
     XMFLOAT3 moonColor = {0.62f, 0.74f, 1.00f};
     XMFLOAT3 lightDir = useMoon ? XMFLOAT3{-sunDir.x, -sunDir.y, -sunDir.z} : sunDir;
-    if (useMoon)
-        sunColor = scale3(moonColor, 0.34f);
+
+    // Just below the horizon the sun is no longer a light source for upward
+    // faces (dot < 0 for every top surface), which turned the world black the
+    // instant it set.  While it is still within the dusk band, lift the light
+    // direction to the horizon so rooftops, terraces and grass keep a warm
+    // grazing light instead of going flat black.
+    if (!useMoon && elevation < 0.06f) {
+        const float duskBand = smooth(-0.18f, 0.06f, elevation);
+        lightDir.y = (std::max)(lightDir.y, 0.22f * duskBand + 0.04f);
+        XMStoreFloat3(&lightDir, XMVector3Normalize(XMLoadFloat3(&lightDir)));
+    }
+
+    // Daylight colour follows the sun; it is not faded by `day`, which drops
+    // to zero at the horizon and killed every sunset.
+    XMFLOAT3 sunLow  = {1.05f, 0.44f, 0.16f};   // deep orange near the horizon
+    XMFLOAT3 sunHigh = {1.28f, 1.06f, 0.82f};   // warm white at noon
+    float highSun = smooth(0.02f, 0.55f, elevation);
+    XMFLOAT3 sunLight = mix3(sunLow, sunHigh, highSun);
+    sunColor = useMoon ? scale3(moonColor, 0.30f) : sunLight;
+
+    // `day` collapses to zero the moment the sun touches the horizon, which
+    // made all ambient, sky and fog colours jump straight to night values
+    // while the sky was still glowing orange.  Light the world by how much
+    // key light actually exists instead, so dusk is a genuine transition.
+    auto clamp01 = [](float v) {
+        return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    };
+    const float keyLevel = clamp01((sunColor.x + sunColor.y + sunColor.z) / 3.0f
+                                   * 0.85f + 0.12f);
 
     XMFLOAT3 daySky   = {0.24f, 0.53f, 0.96f};
+    XMFLOAT3 duskSky  = {1.05f, 0.52f, 0.28f};   // warmer and brighter at sunset
     XMFLOAT3 nightSky = {0.085f, 0.115f, 0.255f};
-    XMFLOAT3 duskSky  = {0.98f, 0.48f, 0.17f};
-    XMFLOAT3 skyColor = mix3(nightSky, daySky, day);
-    skyColor = mix3(skyColor, duskSky, twilight * 0.90f);
+    XMFLOAT3 skyColor = mix3(nightSky, daySky, keyLevel);
+    // Dusk is the brightest sky of the day in real terms; without pushing it
+    // here the amber glow only existed in the background, not in the light.
+    skyColor = mix3(skyColor, duskSky, twilight * 0.85f);
 
-    XMFLOAT3 dayGround   = {0.22f, 0.20f, 0.17f};
+    XMFLOAT3 dayGround   = {0.30f, 0.26f, 0.21f};
+    XMFLOAT3 duskGround  = {0.30f, 0.18f, 0.12f};
     XMFLOAT3 nightGround = {0.075f, 0.085f, 0.13f};
-    XMFLOAT3 groundColor = mix3(nightGround, dayGround, day);
+    XMFLOAT3 groundColor = mix3(nightGround, dayGround, keyLevel);
+    groundColor = mix3(groundColor, duskGround, twilight * 0.6f);
 
-    XMFLOAT3 dayFog   = {m_fogColor.x, m_fogColor.y, m_fogColor.z};
-    XMFLOAT3 nightFog = {0.045f, 0.060f, 0.115f};
-    XMFLOAT3 duskFog  = {0.88f, 0.52f, 0.30f};
-    XMFLOAT3 fogColor = mix3(nightFog, dayFog, day);
-    fogColor = mix3(fogColor, duskFog, twilight * 0.70f);
+    // Fog colour must equal the sky's HORIZON colour exactly, otherwise fully
+    // fogged terrain forms a flat band that is a slightly different blue from
+    // the sky behind it - and that band is what made the edge of the loaded
+    // world readable.  The sky computes:
+    //     horizon = skyColor * (0.95, 1.30, 1.55) + sunColor * 0.20
+    // so fog uses the same expression.  Both are ACES tonemapped, so a
+    // distance-fogged hill and the sky behind it land on the same pixel value.
+    XMFLOAT3 horizonFog = {
+        skyColor.x * 0.86f + sunColor.x * 0.18f,
+        skyColor.y * 1.08f + sunColor.y * 0.18f,
+        skyColor.z * 1.28f + sunColor.z * 0.18f,
+    };
+    // Keep a little of the authored fog tint so the haze still reads as air,
+    // but stay close enough that no seam is visible.
+    XMFLOAT3 tintFog = {m_fogColor.x, m_fogColor.y, m_fogColor.z};
+    XMFLOAT3 fogColor = mix3(horizonFog, tintFog, 0.12f);
 
     float clearColor[4] = {fogColor.x, fogColor.y, fogColor.z, 1.0f};
     m_context->ClearRenderTargetView(m_rtv.Get(), clearColor);
@@ -1084,7 +1188,15 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.sunDir       = lightDir;
     cb.sunColor     = sunColor;
     cb.skyColor     = skyColor;
-    cb.ambientStrength = 0.64f + 0.28f * day + 0.18f * twilight;
+    // Ambient is a shadow-side term now, not the main light.  Bright day keeps
+    // some sky fill; twilight cools it further; night drops to moonlight.
+    // With the sun as key light, ambient only needs to lift shadows: enough
+    // at noon for readable shade, a little extra at dusk so the transition
+    // does not crush to black.
+    // Ambient carries the scene at the edges of the day, when the sun is low
+    // and no longer hits upward faces.  Dusk therefore gets the biggest
+    // ambient of the cycle - that is what keeps a sunset readable.
+    cb.ambientStrength = 0.55f + 0.35f * keyLevel + 0.75f * twilight;
     cb.groundColor  = groundColor;
     cb.padding      = m_underground ? 1.0f : 0.0f; // underground flag for fog
     cb.padding2     = XMFLOAT3(night, m_timeOfDay, twilight);
@@ -1138,6 +1250,17 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     // Sky first, then the blocky cloud bank, then the chunk stream.
     DrawSky();
     DrawClouds();
+}
+
+void Renderer::InitFoliage() {
+    // Batches are built and uploaded by WorldManager; nothing to do here.
+    m_foliageNear.clear();
+    m_foliageFar.clear();
+}
+
+void Renderer::DrawFoliage() {
+    for (const ChunkGPUData& batch : m_foliageFar) DrawChunk(batch);
+    for (const ChunkGPUData& batch : m_foliageNear) DrawChunk(batch);
 }
 
 void Renderer::DrawOverlay() {

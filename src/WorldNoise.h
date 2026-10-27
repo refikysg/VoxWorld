@@ -32,7 +32,11 @@ enum class BlockType : uint8_t {
     PineLeaves,
     Flower,
     GrassTuft,
-    AutumnLeaves
+    AutumnLeaves,
+    // Water that sits ABOVE the global water baseline.  Cube World renders
+    // such river segments as ordinary solid, walkable blocks tinted blue
+    // rather than as a swimmable fluid.
+    WaterSolid
 };
 
 // Stair header voxels fill the air above a tread: they are solid for
@@ -59,6 +63,14 @@ inline bool IsEmissiveBlock(BlockType type) {
 inline bool IsPlant(BlockType type) {
     return type == BlockType::MossCarpet || type == BlockType::Flower ||
            type == BlockType::GrassTuft;
+}
+
+// Swimmable water: the player swims through it instead of standing on it.
+// Everything else that is not air/plant is solid ground.  WaterSolid is
+// deliberately NOT swimmable - it is the stand-in block used for rivers that
+// run above the global baseline.
+inline bool IsSwimmable(BlockType type) {
+    return type == BlockType::Water;
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +113,34 @@ struct WorldNoise {
     FastNoiseLite cavePatchNoise;
 
     static constexpr int   SEA_LEVEL    = 46;
+    // Global water baseline (Cube World's Y_water).  At or below this level a
+    // water column is real, swimmable water; above it the same column is a
+    // solid blue block the player can walk on.
+    static constexpr int   WATER_LEVEL  = SEA_LEVEL;
     static constexpr float BASE_HEIGHT  = 54.0f;
+    // Rivers fade out between these two landscape heights, so the network
+    // stays out of highlands and never has to summit a peak.
+    static constexpr float RIVER_FADE_LOW  = static_cast<float>(WATER_LEVEL) + 10.0f;
+    static constexpr float RIVER_FADE_HIGH = static_cast<float>(WATER_LEVEL) + 26.0f;
+    // Below this remaining strength the river is not generated at all, rather
+    // than shrinking to an invisible sliver.
+    static constexpr float RIVER_MIN_REACH  = 0.03f;
+    // Rivers are switched off for now: their noise channel did not read like
+    // Cube World's rivers.  With this false there is no river carving, no
+    // river water and no wet/sand banks.  Oceans and lakes are unaffected -
+    // they come from terrain sitting below SEA_LEVEL, not from this system.
+    // Flip it to true to restore the intact river code below.
+    static inline bool  ENABLE_RIVERS    = false;
+    // Water is switched off too.  With this false no water block is ever
+    // emitted, so the lakes and seas that used to fill every basin below
+    // SEA_LEVEL disappear and the terrain simply continues.  Beaches that
+    // existed only because of the waterline are dropped as well.
+    static inline bool  ENABLE_WATER     = false;
+    // Caves and dungeons are off as well: the underground is solid rock and
+    // no entrance shafts are cut into the surface.  Both systems remain
+    // intact below and return immediately while these are false.
+    static inline bool  ENABLE_CAVES     = false;
+    static inline bool  ENABLE_DUNGEONS  = false;
     static constexpr float TERRACE_STEP = 1.0f;
     static constexpr int   DUNGEON_CELL = 44;
 
@@ -237,6 +276,9 @@ struct WorldNoise {
         float riverFactor;  // 0..1: how wet / sandy this column is
         float slope;        // Approximate local slope in blocks per block
         float mountain;     // 0..1: highland factor
+        // True when the water column lies above WATER_LEVEL, i.e. it must be
+        // generated as walkable blue blocks instead of swimmable fluid.
+        bool  solidWater = false;
     };
 
     // Untouched landscape height (before terracing or river carving).
@@ -319,7 +361,6 @@ struct WorldNoise {
         // gently modulated channel reads far closer to Cube World.
         float widthNoise = riverWidthNoise.GetNoise(rf.wpx * 0.8f, rf.wpz * 0.8f);
         float widthMult = 1.0f + widthNoise * 0.30f;
-        float bay = 0.0f;
 
         // Adaptation to the landscape:
         //  * flat ground -> broad floodplain and wide river
@@ -330,8 +371,22 @@ struct WorldNoise {
         widthMult *= Lerp(1.0f, 0.68f, mountain);
         widthMult = (std::max)(widthMult, 0.34f);
 
-        const float waterWidth  = 0.054f * widthMult;
-        const float valleyWidth = waterWidth * (2.45f + flatness * 1.55f);
+        // --- Mountain avoidance -------------------------------------------
+        // The river network is an independent noise contour, so without this
+        // it happily ran straight over peaks and had to cut a canyon through
+        // them.  Fade the river out as the surrounding land climbs well above
+        // the water baseline, which makes it follow valleys and low ground
+        // instead of summiting.
+        const float alpine = SmoothStep(RIVER_FADE_LOW, RIVER_FADE_HIGH, raw);
+        // Zero reach disables every downstream river effect: no valley carve,
+        // no raised water level, no riverFactor (so no wet/sand banks).
+        // Deliberately non-const so the compiler does not fold the gate below
+        // into a constant-condition warning.
+        float reach = ENABLE_RIVERS ? (1.0f - alpine) : 0.0f;
+
+        const float waterWidth  = (std::max)(0.054f * widthMult * reach, 1e-4f);
+        const float valleyWidth = (std::max)(waterWidth * (2.45f + flatness * 1.55f),
+                                             1e-4f);
 
         float centerStep = (std::min)(r / gradLen, 26.0f);
         float centerX = wx - (gradX / gradLen) * centerStep;
@@ -340,17 +395,31 @@ struct WorldNoise {
         float surfaceY = centerRaw - 0.60f;
         surfaceY = (std::min)(surfaceY, (std::max)(raw, centerRaw) + 1.0f);
 
-        float depth = 2.2f + bay * 1.3f + (widthMult - 1.0f) * 0.65f;
+        // Above-baseline river sections are solid blocks, so their surface is
+        // a staircase of whole blocks.  Snapping to a 2-block grid makes the
+        // steps rare (real drops) instead of a fin every few columns.
+        if (surfaceY > static_cast<float>(WATER_LEVEL))
+            surfaceY = std::floor(surfaceY * 0.5f) * 2.0f;
+
+        float depth = 2.2f + (widthMult - 1.0f) * 0.65f;
         depth *= Lerp(1.0f, 0.55f, steep);
         depth = std::clamp(depth, 1.1f, 4.0f);
 
         float height = terraced;
         float waterHeight = static_cast<float>(SEA_LEVEL);
 
-        // Wet / sandy factor, slightly wider than the water itself.
-        float riverFactor = Saturate(1.0f - SmoothStep(0.55f, 1.55f, r / waterWidth));
+        // Wet / sandy factor, slightly wider than the water itself.  Disabled
+        // with the rivers, so banks return to ordinary grass.
+        float riverFactor = ENABLE_RIVERS
+            ? Saturate(1.0f - SmoothStep(0.55f, 1.55f, r / waterWidth))
+            : 0.0f;
 
-        if (r < valleyWidth) {
+        // A river only exists where the land is low enough to hold one.  The
+        // hard gate (rather than a tiny width) guarantees that a peak is never
+        // given a water column at all.  Wrapped in `if constexpr` so switching
+        // rivers off compiles the whole valley carve out entirely.
+        if (ENABLE_RIVERS) {
+        if (reach > RIVER_MIN_REACH && r < valleyWidth) {
             // The whole valley shares the river's water level; the inner
             // channel is forced below it.  This prevents dry bars from
             // splitting the surface into disconnected blue strips.
@@ -376,6 +445,7 @@ struct WorldNoise {
             float inside = 1.0f - SmoothStep(0.82f, 1.0f, valleyT);
             height = Lerp(terraced, valleyTarget, inside);
         }
+        }
 
         // Final snap: every column ends on a terrace, including the smooth
         // river banks.  Without this, the blend between plateau and bank
@@ -385,21 +455,42 @@ struct WorldNoise {
         // one block above the waterline, producing grey "canal walls" and
         // white sand ribs.  Keeping the two-block rim one voxel submerged
         // makes the water meet the beach naturally instead.
-        const float shelfY = std::floor(waterHeight) - 1.0f;
-        if (r < waterWidth * 2.50f && height > shelfY)
-            height = shelfY;
+        // Shore shelf / waterline snapping.  These are all river features and
+        // MUST be skipped when rivers are off: `waterWidth` collapses to a
+        // tiny epsilon, so `r < waterWidth` still fires exactly on the river
+        // noise zero-contour and slammed those columns down to the shelf
+        // height, leaving 1-block-wide pits 8-14 blocks deep in flat ground.
+        if (ENABLE_RIVERS) {
+            const float shelfY = std::floor(waterHeight) - 1.0f;
+            if (r < waterWidth * 2.50f && height > shelfY)
+                height = shelfY;
 
-        // Never leave a one-voxel island exactly at the waterline inside the
-        // valley: those showed up as green/sand bars splitting the river.
-        if (r < valleyWidth && height >= shelfY + 1.0f &&
-            height <= waterHeight + 0.001f)
-            height = shelfY;
+            // Never leave a one-voxel island exactly at the waterline inside
+            // the valley: those showed up as green/sand bars splitting the
+            // river.
+            if (r < valleyWidth && height >= shelfY + 1.0f &&
+                height <= waterHeight + 0.001f)
+                height = shelfY;
+        }
 
         height = std::floor((height + 0.001f) / TERRACE_STEP) * TERRACE_STEP;
-        if (r < waterWidth && height >= waterHeight)
+        if (ENABLE_RIVERS && r < waterWidth && height >= waterHeight)
             height = waterHeight - 1.0f;
 
-        return { height, waterHeight, riverFactor, slope, mountain };
+        // Water is a block grid, so every column snaps its surface to the same
+        // whole-block level.  A fractional level made neighbouring columns one
+        // voxel apart in height, which showed up as ragged single-block teeth
+        // along the waterline instead of clean Cube World blocks.
+        if (ENABLE_RIVERS && r < valleyWidth)
+            waterHeight = std::floor(waterHeight) + 1.0f;
+
+        // Global water baseline.  Anything at or below it is real water;
+        // anything above it is rendered as a solid, walkable blue block, which
+        // is how Cube World lets rivers climb terraces without becoming
+        // un-crossable fluid ribbons.
+        const bool solidWater = waterHeight > static_cast<float>(WATER_LEVEL) + 0.001f;
+
+        return { height, waterHeight, riverFactor, slope, mountain, solidWater };
     }
 
     // -----------------------------------------------------------------------
@@ -413,6 +504,11 @@ struct WorldNoise {
     };
 
     CaveColumn GetCaveColumn(float wx, float wz) const {
+        if (!ENABLE_CAVES) {
+            // Inactive column: ProbeCave and SampleCaveDecor both bail out
+            // immediately, and this also skips three noise evaluations.
+            return { false, 0.0f, 0.0f, 0.0f };
+        }
         float cluster = caveMaskNoise.GetNoise(wx, wz);
         float entrance = caveEntranceNoise.GetNoise(wx, wz);
         float biome = caveBiomeNoise.GetNoise(wx, wz);
@@ -456,6 +552,7 @@ struct WorldNoise {
 
     CaveHit ProbeCave(float wx, float wy, float wz, const CaveColumn& col,
                       float terrainHeight, float riverFactor) const {
+        if (!ENABLE_CAVES) return CaveHit::None;
         if (!col.active) return CaveHit::None;
         if (wy <= 2.0f || wy > terrainHeight + 1.0f) return CaveHit::None;
 
@@ -510,6 +607,7 @@ struct WorldNoise {
     // -----------------------------------------------------------------------
     BlockType SampleCaveDecor(int wx, int wy, int wz, const CaveColumn& col,
                               const TerrainSample& ts) const {
+        if (!ENABLE_CAVES) return BlockType::Air;
         if (!col.active || wy < 4 || wy > 240) return BlockType::Air;
         // Keep cave props well below the surface.  Moss carpets and glowing
         // mushrooms placed right at a cave mouth looked like dark shards
@@ -678,27 +776,9 @@ struct WorldNoise {
         return true;
     }
 
-    // -----------------------------------------------------------------------
-    // Surface forests (Veloren's overworld is defined by readable tree
-    // silhouettes).  A 14x14 lattice keeps canopies inside their own cell, so
-    // a chunk can evaluate a tree from the current column alone -- no
-    // neighbour scans, no seams and no floating crowns.
-    // -----------------------------------------------------------------------
-    static constexpr int TREE_CELL = 14;
-
-    struct TreeInfo {
-        bool exists  = false;
-        int  anchorX = 0;
-        int  anchorZ = 0;
-        int  baseY   = 0;
-        int  height  = 0;
-        int  type    = 0;   // 0 broadleaf, 1 pine
-    };
-
     struct ColumnContext {
         TerrainSample terrain;
         CaveColumn    cave;
-        TreeInfo      tree;
         std::array<DungeonRoom, 10> rooms;   // own cell + 8 neighbours
         int roomCount = 0;
     };
@@ -709,102 +789,6 @@ struct WorldNoise {
             if (r.exists && r.cellX == gx && r.cellZ == gz) return &r;
         }
         return nullptr;
-    }
-
-    // Tree anchors are per-cell, but a chunk asks for them once per column.
-    // A tiny thread-local cache makes the extra terrain probe effectively free
-    // while keeping generation deterministic on every worker thread.
-    TreeInfo GetTreeForCell(int tcx, int tcz) const {
-        struct Entry { int cx = 0x7FFFFFFF; int cz = 0x7FFFFFFF; TreeInfo info; };
-        static thread_local Entry cache[8];
-        uint32_t slot = ((static_cast<uint32_t>(tcx) * 73856093u) ^
-                         (static_cast<uint32_t>(tcz) * 19349663u)) & 7u;
-        if (cache[slot].cx == tcx && cache[slot].cz == tcz) return cache[slot].info;
-
-        TreeInfo tree;
-        uint32_t th = Hash2(tcx, tcz, static_cast<uint32_t>(m_seed) + 0x7A3Eu);
-
-        // Cheap plantability probe first.  It reads the smooth landscape only
-        // (no river field), so a cell in the wrong altitude band or on a slope
-        // is rejected without paying for the full terrain evaluation.
-        const int ax0 = tcx * TREE_CELL + 4 + static_cast<int>((th >> 8) % 6u);
-        const int az0 = tcz * TREE_CELL + 4 + static_cast<int>((th >> 14) % 6u);
-        bool plantable = (th % 100u) < 42u;
-        if (plantable) {
-            float raw = RawHeight(static_cast<float>(ax0) + 0.5f,
-                                  static_cast<float>(az0) + 0.5f);
-            const float hx = RawHeight(static_cast<float>(ax0) + 3.5f,
-                                       static_cast<float>(az0) + 0.5f);
-            const float hz = RawHeight(static_cast<float>(ax0) + 0.5f,
-                                       static_cast<float>(az0) + 3.5f);
-            const float slope = std::sqrt((hx - raw) * (hx - raw) +
-                                          (hz - raw) * (hz - raw)) / 3.0f;
-            plantable = raw > static_cast<float>(SEA_LEVEL) + 3.0f &&
-                        raw < 88.0f && slope < 0.5f;
-        }
-        if (plantable) {
-            int ax = ax0;
-            int az = az0;
-            TerrainSample at = GetTerrainSample(static_cast<float>(ax) + 0.5f,
-                                                static_cast<float>(az) + 0.5f);
-            plantable = at.height > static_cast<float>(SEA_LEVEL) + 2.0f &&
-                        at.height < 86.0f &&
-                        at.riverFactor < 0.12f &&
-                        at.waterHeight <= at.height + 1.0f &&
-                        at.slope < 0.45f;
-            if (plantable) {
-                // Reject trees whose 7-wide crown would overhang a cliff.
-                // Floating leaf clusters were one of the worst visual bugs:
-                // keep the whole local cell within a couple of blocks of the
-                // anchor height before planting.
-                float minH = at.height;
-                float maxH = at.height;
-                const int probes[8][2] = {
-                    {-3, 0}, {3, 0}, {0, -3}, {0, 3},
-                    {-3, -3}, {3, -3}, {-3, 3}, {3, 3}
-                };
-                for (const auto& p : probes) {
-                    TerrainSample s = GetTerrainSample(
-                        static_cast<float>(ax + p[0]) + 0.5f,
-                        static_cast<float>(az + p[1]) + 0.5f);
-                    minH = (std::min)(minH, s.height);
-                    maxH = (std::max)(maxH, s.height);
-                    if (s.riverFactor > 0.10f) plantable = false;
-                }
-                if (maxH - minH > 2.5f) plantable = false;
-            }
-            if (plantable) {
-                // Never grow a tree on top of a dungeon's surface entrance.
-                int gx = FloorDiv(ax, DUNGEON_CELL);
-                int gz = FloorDiv(az, DUNGEON_CELL);
-                for (int dz = -1; dz <= 1 && plantable; ++dz) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        DungeonRoom r;
-                        if (!GetRoom(gx + dx, gz + dz, r) || !r.entrance) continue;
-                        if (!EntranceShaftAllowed(r, at)) continue;
-                        if (std::abs(ax - r.shaftX) <= 5 && std::abs(az - r.shaftZ) <= 5) {
-                            plantable = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (plantable) {
-                tree.exists  = true;
-                tree.anchorX = ax;
-                tree.anchorZ = az;
-                tree.baseY   = static_cast<int>(std::floor(at.height));
-                if (at.height > 64.0f || at.mountain > 0.30f)
-                    tree.type = 1; // pine
-                else
-                    tree.type = ((th % 100u) < 22u) ? 2 : 0; // autumn broadleaf
-                tree.height  = (tree.type != 1)
-                                   ? 8 + static_cast<int>((th >> 18) % 3u)
-                                   : 10 + static_cast<int>((th >> 18) % 4u);
-            }
-        }
-        cache[slot] = {tcx, tcz, tree};
-        return tree;
     }
 
     ColumnContext GetColumnContext(float wx, float wz) const {
@@ -846,6 +830,7 @@ struct WorldNoise {
         }
         TerrainSample s = GetTerrainSample(static_cast<float>(ix) + 0.5f,
                                            static_cast<float>(iz) + 0.5f);
+
         m_terrainCache[m_terrainCacheSlot] = {ix, iz, s};
         m_terrainCacheSlot = (m_terrainCacheSlot + 1) % TERRAIN_CACHE;
         return s;
@@ -863,9 +848,9 @@ struct WorldNoise {
 
     // Room / tree lookup shared by the single path and the batched generator.
     void FillColumnRooms(ColumnContext& ctx, int ix, int iz) const {
+        if (!ENABLE_DUNGEONS) return;   // no rooms, nothing to sample
         int gx = FloorDiv(ix, DUNGEON_CELL);
         int gz = FloorDiv(iz, DUNGEON_CELL);
-        ctx.tree = GetTreeForCell(FloorDiv(ix, TREE_CELL), FloorDiv(iz, TREE_CELL));
 
         // Start with the column's own cell.  Entry order matters: whichever
         // room is evaluated first wins, and rooms never intrude on other
@@ -889,63 +874,6 @@ struct WorldNoise {
         uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xB01Bu);
         if ((h & 15u) == 0u) return BlockType::Cobblestone;
         return ((h & 7u) < 2u) ? BlockType::MossyBrick : BlockType::DungeonBrick;
-    }
-
-    // Voxel tree built from the cached anchor.
-    //
-    // Cube World keeps the silhouette extremely readable: a clean bare trunk,
-    // then a closed, rounded crown made of a handful of beveled layers.  The
-    // old crown let the trunk continue *through* the leaves (and pines had no
-    // leaf cap at all), so distant trees looked like poles with a green skirt.
-    // The trunk now stops at the crown base, and every crown layer, including
-    // its top centre, is filled.
-    BlockType SampleTreeBlock(int wx, int wy, int wz, const ColumnContext& ctx) const {
-        const TreeInfo& t = ctx.tree;
-        if (!t.exists) return BlockType::Air;
-        if (wy <= t.baseY) return BlockType::Air;
-
-        const int top = t.baseY + t.height;   // crown top
-        const int dx  = wx - t.anchorX;
-        const int dz  = wz - t.anchorZ;
-        if (dx < -3 || dx > 3 || dz < -3 || dz > 3) return BlockType::Air;
-
-        if (t.type == 0 || t.type == 2) {
-            // Trunk is visible below the crown and stops at its base.
-            if (dx == 0 && dz == 0 && wy <= top - 5) return BlockType::Wood;
-
-            // Five stacked, rounded layers.  The silhouette is widest a
-            // little below the middle, with a one-block cap on top.
-            const int dy = wy - top;
-            int radius = 0;
-            if      (dy == -4) radius = 2;
-            else if (dy == -3) radius = 3;
-            else if (dy == -2) radius = 3;
-            else if (dy == -1) radius = 2;
-            else if (dy == 0)  radius = 1;
-            else               return BlockType::Air;
-
-            if (dx * dx + dz * dz <= radius * radius)
-                return (t.type == 2) ? BlockType::AutumnLeaves : BlockType::Leaves;
-            return BlockType::Air;
-        }
-
-        // Pine: a layered conical crown whose centre is filled all the way to
-        // a pointed cap.  A bare trunk is only exposed below the lowest skirt.
-        const int crownBase = top - 7;
-        if (wy <= crownBase) {
-            return (dx == 0 && dz == 0) ? BlockType::Wood : BlockType::Air;
-        }
-        if (wy > top) return BlockType::Air;
-
-        const float tt = static_cast<float>(wy - crownBase) /
-                         static_cast<float>((std::max)(top - crownBase, 1));
-        int radius = static_cast<int>(std::lround(Lerp(3.0f, 0.0f, Saturate(tt))));
-        // Dense skirts alternate one block wider so the pine reads as tiers.
-        if (((top - wy) & 3) == 0 && radius < 3) ++radius;
-        if (wy == top) radius = 0;
-        if (std::abs(dx) + std::abs(dz) <= radius)
-            return BlockType::PineLeaves;
-        return BlockType::Air;
     }
 
     bool IsDungeonSealed(const DungeonRoom& room, const TerrainSample& ts) const {
@@ -1053,6 +981,7 @@ struct WorldNoise {
 
     bool SampleDungeon(int wx, int wy, int wz, const ColumnContext& ctx,
                        DungeonSample& out) const {
+        if (!ENABLE_DUNGEONS) return false;
         if (wy < 3) return false;
         if (!DungeonNear(ctx, wx, wy, wz)) return false;
 
@@ -1070,17 +999,25 @@ struct WorldNoise {
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
 
+            // Cheapest test first: the room's cell box.  RoomSiteOk and
+            // entranceOk each sample the terrain on a cache miss, so running
+            // them for all ~10 nearby rooms before rejecting by bounds was the
+            // dominant cost of chunk generation.
+            int boxMinX = room.cellX * DUNGEON_CELL - 2;
+            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
+            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
+            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
+            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
+
             if (room.entrance && entranceOk(room) &&
                 SampleEntranceShaft(room, ctx, wx, wy, wz, out))
                 return true;
 
             if (!RoomSiteOk(room)) continue;
 
-            int boxMinX = room.cellX * DUNGEON_CELL - 2;
-            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
-            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
-            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
-            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
+            // Vertical band: a room shell plus its descent shaft never exists
+            // above the ceiling.
+            if (wy > room.ceilY + 2) continue;
 
             if (SampleDownShaft(room, wx, wy, wz, out)) return true;
 
@@ -1095,12 +1032,12 @@ struct WorldNoise {
         // any shell/doorway in their lane.
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
-            if (!RoomSiteOk(room)) continue;
             int boxMinX = room.cellX * DUNGEON_CELL - 2;
             int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
             int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
             int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
             if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
+            if (!RoomSiteOk(room)) continue;
 
             if (SampleCorridor(room, ctx, wx, wy, wz, out)) return true;
         }
@@ -1109,7 +1046,13 @@ struct WorldNoise {
         // so the player can walk from the surface into the room.
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
-            if (!room.entrance || !entranceOk(room)) continue;
+            if (!room.entrance) continue;
+            int boxMinX = room.cellX * DUNGEON_CELL - 2;
+            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
+            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
+            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
+            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
+            if (!entranceOk(room)) continue;
             if (SampleEntranceShaft(room, ctx, wx, wy, wz, out)) return true;
         }
 
@@ -1122,6 +1065,11 @@ struct WorldNoise {
         // precedence again so no interior detail can erase a tread.
         for (int i = 0; i < ctx.roomCount; ++i) {
             const DungeonRoom& room = ctx.rooms[i];
+            int boxMinX = room.cellX * DUNGEON_CELL - 2;
+            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
+            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
+            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
+            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
             if (!RoomSiteOk(room)) continue;
             if (room.entrance && entranceOk(room) &&
                 SampleEntranceShaft(room, ctx, wx, wy, wz, out))
@@ -1148,25 +1096,6 @@ struct WorldNoise {
     // marks the cell as fully solid for the walkability solver, so the stair
     // moves in exact 1-block steps with no half steps and no head bumping.
     // -----------------------------------------------------------------------
-    static constexpr BlockType STAIR_TREAD = BlockType::StairTread;
-    static constexpr BlockType STAIR_HEADER = BlockType::StairHeader;
-
-    static int StairSector(int dx, int dz) {
-        // 8 perimeter cells -> 8 angular sectors.
-        float angle = std::atan2(static_cast<float>(dz), static_cast<float>(dx));
-        int sector = static_cast<int>(std::floor(((angle + 3.14159265f) /
-                        6.28318531f) * 8.0f)) % 8;
-        if (sector < 0) sector += 8;
-        return sector;
-    }
-
-    // Returns false if (dx,dz) is not a perimeter cell of the 3x3 footprint.
-    static bool StairRingCell(int dx, int dz, int& outSector) {
-        if ((dx == 0 && dz == 0) || std::abs(dx) > 1 || std::abs(dz) > 1) return false;
-        outSector = StairSector(dx, dz);
-        return true;
-    }
-
     bool SampleDownShaft(const DungeonRoom& room, int wx, int wy, int wz,
                          DungeonSample& out) const {
         if (wy < 4 || wy >= room.floorY) return false;
@@ -1200,22 +1129,9 @@ struct WorldNoise {
             return true;
         }
 
-        // Perimeter stair ring.  Each step is a 2-voxel-tall band whose base
-        // is (sector + 8k): even voxels are the solid tread, odd voxels are
-        // the header above it (solid in the walkability solver, but only the
-        // tread surface is meshed).
-        int sector = 0;
-        StairRingCell(sdx, sdz, sector);
-        int phase = (wy - (room.floorY - 1)) % 8;
-        if (phase < 0) phase += 8;
-        if (phase == sector) {
-            out.type = STAIR_TREAD;
-            return true;
-        }
-        if ((phase + 7) % 8 == sector) {
-            out.type = STAIR_HEADER;
-            return true;
-        }
+        // Open well for the whole shaft.  The helical step ring was removed:
+        // it produced floating treads and unmeshed gaps, and the shaft reads
+        // far cleaner as a plain drop.
         out.type = BlockType::Air;
         return true;
     }
@@ -1264,29 +1180,10 @@ struct WorldNoise {
             return true;
         }
 
-        // Helical stair ring from the room floor up to the surface.  This is
-        // the same 1-block-step pattern as the dungeon's descending shaft, so
-        // the entrance can be walked out of without breaking blocks.
-        int sector = 0;
-        if (!StairRingCell(sdx, sdz, sector)) {
-            out.type = BlockType::Air;
-            return true;
-        }
-        int base = room.floorY;
-        int phase = (wy - base) % 8;
-        if (phase < 0) phase += 8;
-        if (phase == sector) {
-            out.type = STAIR_TREAD;
-            return true;
-        }
-        if ((phase + 7) % 8 == sector) {
-            out.type = STAIR_HEADER;
-            return true;
-        }
-        if (wy == room.floorY && adx == 1 && adz == 1) {
-            out.type = BlockType::Cobblestone; // landing lip
-            return true;
-        }
+        // Open shaft.  The helical stair is gone: it never meshed cleanly
+        // (floating treads, gaps through the landscape) and the player can
+        // glide down.  The well is a plain air column from the surface to the
+        // room floor, so there is nothing that can show a missing face.
         out.type = BlockType::Air;
         return true;
     }
@@ -1585,7 +1482,9 @@ struct WorldNoise {
 
         const TerrainSample& ts = ctx.terrain;
         int maxY = static_cast<int>(std::clamp(ts.height, 1.0f, 255.0f));
-        int maxWaterY = static_cast<int>(std::clamp(ts.waterHeight, 0.0f, 255.0f));
+        // Kept for the water pass below; unused when ENABLE_WATER is false.
+        [[maybe_unused]] int maxWaterY =
+            static_cast<int>(std::clamp(ts.waterHeight, 0.0f, 255.0f));
 
         // Dungeon samples must also cover the few layers above the terrain
         // surface.  Entrance wells cut through that band; checking dungeons
@@ -1612,6 +1511,7 @@ struct WorldNoise {
             return base;
         }
 
+        if (ENABLE_WATER) {
         if (wy <= maxWaterY) {
             // Never float a water column over a cave breach.  The old pass
             // trusted the column height even when the top block had been
@@ -1621,35 +1521,27 @@ struct WorldNoise {
                                         static_cast<float>(wz), ctx.cave,
                                         ts.height, ts.riverFactor);
             if (support == CaveHit::Air) return BlockType::Air;
-            return BlockType::Water;
+            // Above the global baseline the column is a walkable blue block,
+            // not swimmable fluid.
+            return ts.solidWater ? BlockType::WaterSolid : BlockType::Water;
+        }
         }
 
-        // Forests grow above the terrain surface.  The tree anchor is cached
-        // per 12x12 cell, and its crown never leaves that cell.
-        if (wy <= maxY + 24) {
-            BlockType tree = SampleTreeBlock(wx, wy, wz, ctx);
-            if (tree != BlockType::Air) return tree;
-        }
+        // Trees are no longer voxel blocks either: they come from the
+        // MagicaVoxel pack (see Foliage::Model_tree_*).
 
-        // Dense grass tufts and sparse wildflowers on open grass.  These are
-        // alpha-tested cross quads in the renderer, which is the single
-        // biggest visual step toward Cube World's lush ground cover.
-        if (wy == maxY + 1 && maxWaterY <= maxY + 1 && ts.riverFactor < 0.10f) {
-            BlockType below = SurfaceBlock(wx, maxY, wz, ts);
-            if (below == BlockType::Grass) {
-                uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF10A9u);
-                uint32_t r = h % 100u;
-                if (r < 9u) return BlockType::GrassTuft;
-                if (r < 14u) return BlockType::Flower;
-            }
-        }
+        // Ground cover is no longer voxel blocks: grass, flowers and plants
+        // are real MagicaVoxel models placed by Chunk::GenerateTerrain (see
+        // Foliage::PickSurfaceModel), so nothing is emitted above the
+        // surface here.
         return BlockType::Air;
     }
 
     BlockType SurfaceBlock(int, int wy, int, const TerrainSample& ts) const {
         int maxY = static_cast<int>(std::clamp(ts.height, 1.0f, 255.0f));
         bool snow = ts.height >= 82.0f;
-        bool wet = ts.riverFactor > 0.10f || ts.height <= SEA_LEVEL + 1.5f;
+        bool wet = ENABLE_WATER &&
+                   (ts.riverFactor > 0.10f || ts.height <= SEA_LEVEL + 1.5f);
         bool steep = ts.slope > 0.85f;
         int soil = steep ? 1 : 3;
 

@@ -76,6 +76,17 @@ public:
     void DrawChunk(const ChunkGPUData& data);
     void DrawClouds();
 
+    // ---- Voxel foliage ---------------------------------------------------
+    // MagicaVoxel models are uploaded once and drawn at every placement the
+    // world generator reports, so streaming chunks never has to re-mesh them.
+    void InitFoliage();
+    void SetFoliageBatches(std::vector<ChunkGPUData> nearBatches,
+                           std::vector<ChunkGPUData> farBatches) {
+        m_foliageNear = std::move(nearBatches);
+        m_foliageFar  = std::move(farBatches);
+    }
+    void DrawFoliage();
+
     // Development helper: read the current back buffer into a 24-bit BMP.
     // Used by --shot for deterministic screenshots without desktop capture.
     bool SaveScreenshot(const std::wstring& path);
@@ -154,6 +165,12 @@ private:
 
     CBPerFrame    m_cb{};
     ChunkGPUData  m_cloudMesh;
+
+    // Voxel foliage: world-space model batches in two detail levels.
+    // WorldManager uploads both once per chunk and only swaps which list is
+    // drawn, so moving the camera never triggers remeshing.
+    std::vector<ChunkGPUData> m_foliageNear;
+    std::vector<ChunkGPUData> m_foliageFar;
 
     bool  m_underground = false;
     float m_fogStart = 100.0f;
