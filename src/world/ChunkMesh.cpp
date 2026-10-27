@@ -53,10 +53,6 @@ static float BlockTexId(BlockType type, int face) {
         case BlockType::Sand:         return 6.0f;
         case BlockType::Gravel:       return 7.0f;
         case BlockType::Snow:         return 8.0f;
-        case BlockType::Cobblestone:  return 9.0f;
-        case BlockType::DungeonBrick: return 10.0f;
-        case BlockType::MossyBrick:   return 11.0f;
-        case BlockType::MossStone:    return 12.0f;
         case BlockType::Wood:         return 13.0f;
         case BlockType::Leaves:       return 14.0f;
         case BlockType::AutumnLeaves: return 14.0f;
@@ -261,12 +257,11 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 }
                 float material  = GetBlockMaterial(block);
 
-                // Glowing crystals and braziers are rendered as small inset
-                // cubes rather than full 1x1 blocks.  That single change makes
-                // them read as lanterns / gems instead of giant glowing
-                // cubes, and gives dungeon walls much more depth.
-                if (block == BlockType::GlowCrystal || block == BlockType::Brazier) {
-                    float size = (block == BlockType::GlowCrystal) ? 0.42f : 0.34f;
+                // Glowing crystals are rendered as small inset cubes rather
+                // than full 1x1 blocks, so they read as gems in a cave wall
+                // instead of giant glowing cubes.
+                if (block == BlockType::GlowCrystal) {
+                    const float size = 0.42f;
                     addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.5f,
                                 worldZBase + z + 0.5f, size, size, size,
                                 baseColor, 2.0f, 0.5f, 0.0f);

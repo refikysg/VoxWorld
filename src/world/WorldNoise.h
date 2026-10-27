@@ -17,12 +17,7 @@ enum class BlockType : uint8_t {
     Water,
     Lava,
     Snow,
-    Cobblestone,
-    DungeonBrick,
-    MossyBrick,
     GlowCrystal,
-    Brazier,
-    MossStone,
     GlowMushroom,
     MossCarpet,
     Wood,
@@ -41,14 +36,14 @@ enum class BlockType : uint8_t {
 // as inset props.  They must never occlude neighbouring faces or ambient
 // occlusion, otherwise caves and forest floors develop holes.
 inline bool IsDecoration(BlockType type) {
-    return type == BlockType::Brazier || type == BlockType::GlowCrystal ||
+    return type == BlockType::GlowCrystal ||
            type == BlockType::GlowMushroom || type == BlockType::MossCarpet ||
            type == BlockType::Flower || type == BlockType::GrassTuft;
 }
 
 inline bool IsEmissiveBlock(BlockType type) {
     return type == BlockType::Lava || type == BlockType::GlowCrystal ||
-           type == BlockType::Brazier || type == BlockType::GlowMushroom;
+           type == BlockType::GlowMushroom;
 }
 
 // Soft, non-solid plants.  They are visual only and may be walked through.
@@ -75,8 +70,7 @@ inline bool IsSwimmable(BlockType type) {
 //   1. A gently terraced Cube-World style surface with mountains.
 //   2. Rivers whose width, depth, valley shape and water level adapt to the
 //      local slope and relief instead of cutting a constant trench.
-//   3. A deep, multi-level cave system that is connected to brick dungeons
-//      (rooms, corridors, shafts, sconces and lava pools).
+//   3. A deep, multi-level cave system with underground biomes.
 // ---------------------------------------------------------------------------
 struct WorldNoise {
     FastNoiseLite baseHeightNoise;
@@ -128,13 +122,11 @@ struct WorldNoise {
     // SEA_LEVEL disappear and the terrain simply continues.  Beaches that
     // existed only because of the waterline are dropped as well.
     static inline bool  ENABLE_WATER     = false;
-    // Caves and dungeons are off as well: the underground is solid rock and
-    // no entrance shafts are cut into the surface.  Both systems remain
-    // intact below and return immediately while these are false.
+    // Caves are off: the underground is solid rock and no cave mouths are cut
+    // into the surface.  The system remains intact below and returns
+    // immediately while this is false.
     static inline bool  ENABLE_CAVES     = false;
-    static inline bool  ENABLE_DUNGEONS  = false;
     static constexpr float TERRACE_STEP = 1.0f;
-    static constexpr int   DUNGEON_CELL = 44;
 
     int m_seed = 1337;
 
@@ -669,119 +661,10 @@ struct WorldNoise {
         return BlockType::Air;
     }
 
-    // -----------------------------------------------------------------------
-    // Dungeons
-    //
-    // Placed on a lattice of 44x44 cells.  Each cell may contain a brick room.
-    // Cells are grouped into 2x2 districts which share a floor depth, so
-    // corridors between neighbouring rooms connect cleanly.  Every room has a
-    // spiral access shaft down to the caves, and every district with at least
-    // one room gets a surface entrance shaft.
-    // -----------------------------------------------------------------------
-    struct DungeonRoom {
-        bool  exists   = false;
-        int   cellX    = 0;
-        int   cellZ    = 0;
-        int   centerX  = 0;
-        int   centerZ  = 0;
-        int   halfX    = 0;
-        int   halfZ    = 0;
-        int   floorY   = 0;
-        int   ceilY    = 0;
-        int   level    = 0;
-        int   shaftX   = 0;
-        int   shaftZ   = 0;
-        bool  entrance = false;
-        bool  lava     = false;
-        int   style    = 0;   // 0 hall, 1 vault, 2 ember, 3 overgrown
-    };
-
-    bool CellHasRoom(int gx, int gz) const {
-        uint32_t h = Hash2(gx, gz, static_cast<uint32_t>(m_seed) + 0xD0061u);
-        return (h % 100u) < 62u;
-    }
-
-    bool GetRoom(int gx, int gz, DungeonRoom& room) const {
-        room = DungeonRoom{};
-        uint32_t h = Hash2(gx, gz, static_cast<uint32_t>(m_seed) + 0xD0061u);
-        if ((h % 100u) >= 62u) return false;
-
-        uint32_t d = Hash2(gx >> 1, gz >> 1, static_cast<uint32_t>(m_seed) + 0xD1571u);
-
-        room.exists = true;
-        room.cellX = gx;
-        room.cellZ = gz;
-        room.level = static_cast<int>(d & 1u);
-        room.floorY = (room.level == 0) ? 28 + static_cast<int>((d >> 8) % 4u)
-                                        : 13 + static_cast<int>((d >> 10) % 4u);
-        // Rooms are at least 15 blocks wide.  The 5x5 entrance/stair
-        // footprint is inset from the wall; smaller rooms let its outer wall
-        // intrude into the central walking cross.
-        room.halfX = 5 + static_cast<int>((h >> 3) % 4u);
-        room.halfZ = 5 + static_cast<int>((h >> 9) % 4u);
-        int height = 5 + static_cast<int>((h >> 15) % 3u);
-        room.ceilY = room.floorY + height;
-
-        int marginX = DUNGEON_CELL - room.halfX * 2 - 5;
-        int marginZ = DUNGEON_CELL - room.halfZ * 2 - 5;
-        room.centerX = gx * DUNGEON_CELL + room.halfX + 2 +
-                       static_cast<int>((h >> 17) % static_cast<uint32_t>(marginX));
-        room.centerZ = gz * DUNGEON_CELL + room.halfZ + 2 +
-                       static_cast<int>((h >> 23) % static_cast<uint32_t>(marginZ));
-
-        // Guarantee at least one surface entrance shaft per 2x2 district.
-        // Pick one existing room deterministically (starting from a district-
-        // hash-selected cell and rotating until a room is found).  The old
-        // per-room 20% roll left entire connected dungeon networks sealed.
-        int districtX = (gx >> 1) * 2;
-        int districtZ = (gz >> 1) * 2;
-        int startCell = static_cast<int>((d >> 16) % 4u);
-        int chosenCell = -1;
-        for (int k = 0; k < 4; ++k) {
-            int idx = (startCell + k) & 3;
-            int cx = districtX + (idx & 1);
-            int cz = districtZ + (idx >> 1);
-            if (CellHasRoom(cx, cz)) {
-                chosenCell = idx;
-                break;
-            }
-        }
-        int myCell = (gx & 1) | ((gz & 1) << 1);
-        room.entrance = (chosenCell == myCell);
-        room.lava     = (((h >> 7) % 6u) == 0u);
-
-        // Room archetypes, borrowed from Veloren's site plots: an open pillared
-        // hall, a crystal vault, an ember chamber with a lava pool and an
-        // overgrown, moss-covered room.  Each one changes props, lighting and
-        // flooring while keeping the same walkable shell.
-        room.style = static_cast<int>((h >> 25) % 4u);
-        if (room.lava) room.style = 2;
-
-        int sx = (h & 0x0040u) ? 1 : -1;
-        int sz = (h & 0x0080u) ? 1 : -1;
-        // Keep the stair two blocks inside the walls: the shaft's outer ring
-        // must never overlap the shell's wall ring.
-        int insetX = (std::max)(room.halfX - 3, 2);
-        int insetZ = (std::max)(room.halfZ - 3, 2);
-        room.shaftX = room.centerX + sx * insetX;
-        room.shaftZ = room.centerZ + sz * insetZ;
-        return true;
-    }
-
     struct ColumnContext {
         TerrainSample terrain;
         CaveColumn    cave;
-        std::array<DungeonRoom, 10> rooms;   // own cell + 8 neighbours
-        int roomCount = 0;
     };
-
-    const DungeonRoom* FindRoom(const ColumnContext& ctx, int gx, int gz) const {
-        for (int i = 0; i < ctx.roomCount; ++i) {
-            const DungeonRoom& r = ctx.rooms[i];
-            if (r.exists && r.cellX == gx && r.cellZ == gz) return &r;
-        }
-        return nullptr;
-    }
 
     ColumnContext GetColumnContext(float wx, float wz) const {
         int ix = static_cast<int>(std::floor(wx));
@@ -793,19 +676,16 @@ struct WorldNoise {
     // always query block columns, so avoiding the float round-trip keeps
     // meshing off the slow std::floor / float conversion path entirely.
     ColumnContext GetColumnContextAt(int ix, int iz) const {
-        const float wx = static_cast<float>(ix) + 0.5f;
-        const float wz = static_cast<float>(iz) + 0.5f;
         ColumnContext ctx;
         ctx.terrain = GetTerrainSampleCached(ix, iz);
-        ctx.cave = GetCaveColumn(wx, wz);
-        FillColumnRooms(ctx, ix, iz);
+        ctx.cave = GetCaveColumn(static_cast<float>(ix) + 0.5f,
+                                 static_cast<float>(iz) + 0.5f);
         return ctx;
     }
 
     // Exact memo of the last K complete terrain samples.  Chunk meshing keeps
-    // asking for the same columns (neighbour ring, AO corners and the 18x18
-    // water-corner grid), so repeating the river evaluation is a large part
-    // of building a mesh.
+    // asking for the same columns (neighbour ring and AO corners), so
+    // repeating the river evaluation is a large part of building a mesh.
     static constexpr int TERRAIN_CACHE = 32;
     struct TerrainCacheEntry {
         int   x = 0x7FFFFFFF;
@@ -838,633 +718,6 @@ struct WorldNoise {
             out[y * stride] = GetBlockType(wx, y, wz, ctx);
     }
 
-    // Room / tree lookup shared by the single path and the batched generator.
-    void FillColumnRooms(ColumnContext& ctx, int ix, int iz) const {
-        if (!ENABLE_DUNGEONS) return;   // no rooms, nothing to sample
-        int gx = FloorDiv(ix, DUNGEON_CELL);
-        int gz = FloorDiv(iz, DUNGEON_CELL);
-
-        // Start with the column's own cell.  Entry order matters: whichever
-        // room is evaluated first wins, and rooms never intrude on other
-        // cells, so this keeps each chunk independent of which neighbour
-        // happened to be looked up first.
-        DungeonRoom own;
-        if (GetRoom(gx, gz, own)) ctx.rooms[ctx.roomCount++] = own;
-
-        for (int dz = -1; dz <= 1; ++dz) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (dx == 0 && dz == 0) continue;
-                DungeonRoom room;
-                if (GetRoom(gx + dx, gz + dz, room)) {
-                    ctx.rooms[ctx.roomCount++] = room;
-                }
-            }
-        }
-    }
-
-    BlockType ShellBlock(int wx, int wy, int wz) const {
-        uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xB01Bu);
-        if ((h & 15u) == 0u) return BlockType::Cobblestone;
-        return ((h & 7u) < 2u) ? BlockType::MossyBrick : BlockType::DungeonBrick;
-    }
-
-    bool IsDungeonSealed(const DungeonRoom& room, const TerrainSample& ts) const {
-        if (ts.height < static_cast<float>(room.ceilY) + 4.0f) return false;
-        if (ts.riverFactor > 0.08f && ts.height < static_cast<float>(room.ceilY) + 8.0f)
-            return false;
-        return true;
-    }
-
-    // Entrance eligibility is terrain-dependent, so it cannot live in the
-    // room record (rooms are shared with every neighbouring column context).
-    bool EntranceShaftAllowed(const DungeonRoom& room, const TerrainSample& ts) const {
-        if (ts.riverFactor > 0.60f) return false;
-        if (ts.height < SEA_LEVEL - 2.0f) return false;
-        if (ts.height < static_cast<float>(room.ceilY) + 2.0f) return false;
-        return true;
-    }
-
-    // Entrance eligibility belongs to the room, not to each perimeter column.
-    // The old per-column test rejected the stair ring's outer columns and left
-    // only a bare well.  Cache the shaft-centre terrain once per room cell.
-    bool EntranceShaftOk(const DungeonRoom& room, int& topY) const {
-        struct Entry { int cx = 0x7FFFFFFF; int cz = 0x7FFFFFFF; bool ok = false; int top = 0; };
-        static thread_local Entry cache[16];
-        uint32_t slot = ((static_cast<uint32_t>(room.cellX) * 73856093u) ^
-                         (static_cast<uint32_t>(room.cellZ) * 19349663u)) & 15u;
-        if (cache[slot].cx != room.cellX || cache[slot].cz != room.cellZ) {
-            TerrainSample ts = GetTerrainSample(
-                static_cast<float>(room.shaftX) + 0.5f,
-                static_cast<float>(room.shaftZ) + 0.5f);
-            cache[slot] = {room.cellX, room.cellZ,
-                           RoomSiteOk(room) && EntranceShaftAllowed(room, ts),
-                           static_cast<int>(std::floor(ts.height))};
-        }
-        topY = cache[slot].top;
-        return cache[slot].ok;
-    }
-
-    // A room is either fully buried or not built at all.  The old per-column
-    // test let half a room generate at a cliff edge, which left brick shells
-    // hanging in open air.  The cached site test samples the centre and four
-    // footprint corners once per cell.
-    bool RoomSiteOk(const DungeonRoom& room) const {
-        struct Entry { int cx = 0x7FFFFFFF; int cz = 0x7FFFFFFF; bool ok = false; };
-        static thread_local Entry cache[16];
-        uint32_t slot = ((static_cast<uint32_t>(room.cellX) * 73856093u) ^
-                         (static_cast<uint32_t>(room.cellZ) * 19349663u)) & 15u;
-        if (cache[slot].cx == room.cellX && cache[slot].cz == room.cellZ)
-            return cache[slot].ok;
-
-        auto sampleAt = [&](int x, int z) {
-            return GetTerrainSample(static_cast<float>(x) + 0.5f,
-                                    static_cast<float>(z) + 0.5f);
-        };
-        TerrainSample centre = sampleAt(room.centerX, room.centerZ);
-        bool ok = centre.height >= static_cast<float>(room.ceilY) + 5.0f &&
-                  centre.riverFactor < 0.07f;
-        if (ok) {
-            const int rx = room.halfX + 1;
-            const int rz = room.halfZ + 1;
-            const int sx[4] = {-1, 1, -1, 1};
-            const int sz[4] = {-1, -1, 1, 1};
-            for (int i = 0; i < 4; ++i) {
-                TerrainSample s = sampleAt(room.centerX + sx[i] * rx,
-                                           room.centerZ + sz[i] * rz);
-                if (s.height < static_cast<float>(room.ceilY) + 4.0f ||
-                    s.riverFactor > 0.07f) {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        cache[slot] = {room.cellX, room.cellZ, ok};
-        return ok;
-    }
-
-    struct DungeonSample {
-        bool      active = false;
-        BlockType type   = BlockType::Air;
-    };
-
-    // Bounding-box prepass: avoids 9x room evaluations for every air voxel
-    // above a dungeon system, which keeps chunk generation fast.
-    bool DungeonNear(const ColumnContext& ctx, int wx, int wy, int wz) const {
-        for (int i = 0; i < ctx.roomCount; ++i) {
-            const DungeonRoom& room = ctx.rooms[i];
-            // The stair descends from just below the room floor to the base
-            // of the world; the box covers both the shell and that shaft.
-            const int bottom = 4;
-            int top = room.ceilY + 2;
-            if (room.entrance) top = static_cast<int>(ctx.terrain.height) + 2;
-            if (wy < bottom || wy > top) continue;
-            // Cover the whole cell, not just the room shell: corridors run
-            // from the room wall to the cell boundary.
-            int boxMinX = room.cellX * DUNGEON_CELL - 2;
-            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
-            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
-            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
-            if (wx < boxMinX || wx > boxMaxX) continue;
-            if (wz < boxMinZ || wz > boxMaxZ) continue;
-            return true;
-        }
-        return false;
-    }
-
-    bool SampleDungeon(int wx, int wy, int wz, const ColumnContext& ctx,
-                       DungeonSample& out) const {
-        if (!ENABLE_DUNGEONS) return false;
-        if (wy < 3) return false;
-        if (!DungeonNear(ctx, wx, wy, wz)) return false;
-
-        auto entranceOk = [&](const DungeonRoom& r) {
-            int top = 0;
-            return EntranceShaftOk(r, top);
-        };
-
-        // Pass 1: entrance shafts, stair shafts and room shells.  We keep the
-        // first shell instead of returning it, because a corridor belonging
-        // to a *neighbouring* room may still need to carve a doorway through
-        // it (otherwise rooms on cell boundaries seal each other shut).
-        DungeonSample shell;
-        bool haveShell = false;
-        for (int i = 0; i < ctx.roomCount; ++i) {
-            const DungeonRoom& room = ctx.rooms[i];
-
-            // Cheapest test first: the room's cell box.  RoomSiteOk and
-            // entranceOk each sample the terrain on a cache miss, so running
-            // them for all ~10 nearby rooms before rejecting by bounds was the
-            // dominant cost of chunk generation.
-            int boxMinX = room.cellX * DUNGEON_CELL - 2;
-            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
-            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
-            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
-            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
-
-            if (room.entrance && entranceOk(room) &&
-                SampleEntranceShaft(room, ctx, wx, wy, wz, out))
-                return true;
-
-            if (!RoomSiteOk(room)) continue;
-
-            // Vertical band: a room shell plus its descent shaft never exists
-            // above the ceiling.
-            if (wy > room.ceilY + 2) continue;
-
-            if (SampleDownShaft(room, wx, wy, wz, out)) return true;
-
-            DungeonSample roomSample;
-            if (!haveShell && SampleRoom(room, wx, wy, wz, roomSample)) {
-                shell = roomSample;
-                haveShell = true;
-            }
-        }
-
-        // Pass 2: corridors from every nearby room are allowed to cut through
-        // any shell/doorway in their lane.
-        for (int i = 0; i < ctx.roomCount; ++i) {
-            const DungeonRoom& room = ctx.rooms[i];
-            int boxMinX = room.cellX * DUNGEON_CELL - 2;
-            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
-            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
-            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
-            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
-            if (!RoomSiteOk(room)) continue;
-
-            if (SampleCorridor(room, ctx, wx, wy, wz, out)) return true;
-        }
-
-        // Pass 3: entrance stairs.  They must win over the room ceiling/shell
-        // so the player can walk from the surface into the room.
-        for (int i = 0; i < ctx.roomCount; ++i) {
-            const DungeonRoom& room = ctx.rooms[i];
-            if (!room.entrance) continue;
-            int boxMinX = room.cellX * DUNGEON_CELL - 2;
-            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
-            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
-            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
-            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
-            if (!entranceOk(room)) continue;
-            if (SampleEntranceShaft(room, ctx, wx, wy, wz, out)) return true;
-        }
-
-        if (haveShell) {
-            out = shell;
-            return true;
-        }
-
-        // Pass 4: room interiors and props, with the entrance stair taking
-        // precedence again so no interior detail can erase a tread.
-        for (int i = 0; i < ctx.roomCount; ++i) {
-            const DungeonRoom& room = ctx.rooms[i];
-            int boxMinX = room.cellX * DUNGEON_CELL - 2;
-            int boxMaxX = (room.cellX + 1) * DUNGEON_CELL + 2;
-            int boxMinZ = room.cellZ * DUNGEON_CELL - 2;
-            int boxMaxZ = (room.cellZ + 1) * DUNGEON_CELL + 2;
-            if (wx < boxMinX || wx > boxMaxX || wz < boxMinZ || wz > boxMaxZ) continue;
-            if (!RoomSiteOk(room)) continue;
-            if (room.entrance && entranceOk(room) &&
-                SampleEntranceShaft(room, ctx, wx, wy, wz, out))
-                return true;
-            if (SampleRoomDetails(room, wx, wy, wz, out)) return true;
-        }
-        return false;
-    }
-
-    // -----------------------------------------------------------------------
-    // Helical dungeon stair (walking only -- jumping is not required).
-    //
-    // The stair footprint is a 3x3 column set: the 8 perimeter cells are the
-    // stair ring, and the centre is the walkable well between two 2-block
-    // tall steps.  Each ring cell has a tread band 2 voxels tall:
-    //
-    //   row y (tread band base)  sector
-    //   floorY - 1               0
-    //   floorY - 3               1
-    //   floorY - 5               2   ...  descending clockwise
-    //
-    // Voxels inside a band use a small "header" block (a 1-block-thick slab at
-    // the bottom of the voxel).  The mesh builder only emits the top face and
-    // marks the cell as fully solid for the walkability solver, so the stair
-    // moves in exact 1-block steps with no half steps and no head bumping.
-    // -----------------------------------------------------------------------
-    bool SampleDownShaft(const DungeonRoom& room, int wx, int wy, int wz,
-                         DungeonSample& out) const {
-        if (wy < 4 || wy >= room.floorY) return false;
-
-        int sdx = wx - room.shaftX;
-        int sdz = wz - room.shaftZ;
-        int adx = std::abs(sdx);
-        int adz = std::abs(sdz);
-        if (adx > 2 || adz > 2) return false;
-
-        out.active = true;
-
-        // Outer wall ring (solid) -- only beside the carved 3x3 well.  The
-        // raw rock around the shaft is intentionally left untouched: cave
-        // tunnels may breach into the stair from any side.
-        if (adx == 2 || adz == 2) {
-            out.type = ShellBlock(wx, wy, wz);
-            return true;
-        }
-
-        // Bottom landing, 3x3.
-        int depth = room.floorY - wy;
-        if (depth <= 2) {
-            out.type = (wy == room.floorY - 1) ? BlockType::Cobblestone : BlockType::Air;
-            return true;
-        }
-
-        // Centre of the ring: open well all the way down.
-        if (sdx == 0 && sdz == 0) {
-            out.type = BlockType::Air;
-            return true;
-        }
-
-        // Open well for the whole shaft.  The helical step ring was removed:
-        // it produced floating treads and unmeshed gaps, and the shaft reads
-        // far cleaner as a plain drop.
-        out.type = BlockType::Air;
-        return true;
-    }
-
-    bool SampleEntranceShaft(const DungeonRoom& room, const ColumnContext& ctx,
-                             int wx, int wy, int wz, DungeonSample& out) const {
-        (void)ctx;
-        int topY = 0;
-        if (!EntranceShaftOk(room, topY)) return false;
-        if (wy < room.floorY || wy > topY) return false;
-
-        int sdx = wx - room.shaftX;
-        int sdz = wz - room.shaftZ;
-        int adx = std::abs(sdx);
-        int adz = std::abs(sdz);
-
-        // Surface rim: a weathered ring of brick/cobble around the opening.
-        if (wy >= topY - 1 && adx <= 3 && adz <= 3) {
-            out.active = true;
-            if (adx <= 1 && adz <= 1) {
-                out.type = BlockType::Air;
-            } else {
-                uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xEA57u);
-                out.type = (h & 1u) ? BlockType::Cobblestone : BlockType::DungeonBrick;
-            }
-            return true;
-        }
-
-        if (adx > 2 || adz > 2) return false;
-
-        out.active = true;
-        if (sdx == 0 && sdz == 0) {
-            // Central well: open from the surface to the room floor.
-            out.type = BlockType::Air;
-            return true;
-        }
-
-        // Outer ring: solid shaft wall with occasional sconces.  Without this
-        // the stair would float in an open cave and the shaft would leak light.
-        if (adx == 2 || adz == 2) {
-            if (wy % 6 == 0 &&
-                (Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0x5C0Eu) & 1u) == 0u)
-                out.type = BlockType::Brazier;
-            else
-                out.type = ShellBlock(wx, wy, wz);
-            return true;
-        }
-
-        // Open shaft.  The helical stair is gone: it never meshed cleanly
-        // (floating treads, gaps through the landscape) and the player can
-        // glide down.  The well is a plain air column from the surface to the
-        // room floor, so there is nothing that can show a missing face.
-        out.type = BlockType::Air;
-        return true;
-    }
-
-    // Room dressing.  Every prop is outside the 3-wide central cross and the
-    // stair footprint, so a room remains walkable from every doorway to the
-    // shaft without breaking or placing a single block.
-    bool SampleRoomDetails(const DungeonRoom& room, int wx, int wy, int wz,
-                           DungeonSample& out) const {
-        int dx = wx - room.centerX;
-        int dz = wz - room.centerZ;
-        int adx = std::abs(dx);
-        int adz = std::abs(dz);
-
-        if (adx > room.halfX || adz > room.halfZ) return false;
-        if (wy < room.floorY - 1 || wy >= room.ceilY) return false;
-
-        auto emit = [&](BlockType type) {
-            out.active = true;
-            out.type = type;
-            return true;
-        };
-
-        // Floor finish.  Normally SampleRoom has already produced the slab
-        // and this is unreachable, but it also makes the function safe to
-        // call on its own.
-        if (wy == room.floorY - 1) {
-            if (std::abs(wx - room.shaftX) <= 1 && std::abs(wz - room.shaftZ) <= 1)
-                return false;
-            if (room.style == 3 && ((adx * 7 + adz * 3) & 3) == 0)
-                return emit(BlockType::MossStone);
-            if (room.style == 1 && (adx + adz) % 3 == 0)
-                return emit(BlockType::MossyBrick);
-            return false;
-        }
-
-        // Every interior cell must be resolved here now that SampleRoom only
-        // builds the structural shell.  Props overwrite this default below.
-        out.active = true;
-        out.type = BlockType::Air;
-
-        // A hanging lantern in the middle of the ceiling.  It is above head
-        // height, so it lights the room without obstructing the central cross.
-        if (wy == room.ceilY - 1 && adx == 0 && adz == 0)
-            return emit(BlockType::Brazier);
-
-        // The stairwell column stays clear.
-        if (std::abs(wx - room.shaftX) <= 2 && std::abs(wz - room.shaftZ) <= 2)
-            return true;
-
-        // Nothing may occupy the central walking cross.
-        const bool lane = (adx <= 1 || adz <= 1);
-        if (lane) return true;
-
-        // Corner chosen opposite the stair, so lava/crystal clusters can never
-        // trap the player against the shaft.
-        int cx = (room.shaftX > room.centerX) ? -1 : 1;
-        int cz = (room.shaftZ > room.centerZ) ? -1 : 1;
-        int cornerX = cx * (room.halfX - 2);
-        int cornerZ = cz * (room.halfZ - 2);
-
-        // ---- Ceiling beams (well above head height) -----------------------
-        if (wy == room.ceilY - 1) {
-            if (adx == room.halfX - 1 || adz == room.halfZ - 1)
-                return emit(BlockType::DungeonBrick);
-            if ((adx % 4 == 0 && adz <= room.halfZ - 1) ||
-                (adz % 4 == 0 && adx <= room.halfX - 1))
-                return emit(BlockType::DungeonBrick);
-        }
-
-        // ---- Four corner pillars ------------------------------------------
-        if (adx == room.halfX - 1 && adz == room.halfZ - 1) {
-            return emit(room.style == 3 ? BlockType::MossStone : BlockType::DungeonBrick);
-        }
-
-        // ---- Wall sconces --------------------------------------------------
-        if (wy == room.floorY + 2) {
-            if (adx == room.halfX - 1 && (adz == 3 || adz == -3))
-                return emit(BlockType::Brazier);
-            if (adz == room.halfZ - 1 && (adx == 3 || adx == -3))
-                return emit(BlockType::Brazier);
-        }
-
-        switch (room.style) {
-            case 1: // Crystal vault: glowing clusters in the safe corner.
-                if (adx >= room.halfX - 2 && adz >= room.halfZ - 2 &&
-                    dx * cx > 0 && dz * cz > 0) {
-                    if (wy == room.floorY || wy == room.floorY + 1)
-                        return emit(BlockType::GlowCrystal);
-                }
-                break;
-
-            case 2: // Ember chamber: a corner lava pool.
-                if (dx * cx > 0 && dz * cz > 0 &&
-                    adx >= room.halfX - 3 && adz >= room.halfZ - 3) {
-                    if (wy == room.floorY) return emit(BlockType::Lava);
-                    if (wy == room.floorY + 1 && adx == room.halfX - 1 &&
-                        adz == room.halfZ - 1)
-                        return emit(BlockType::Brazier);
-                }
-                break;
-
-            case 3: // Overgrown room: moss, mushrooms and damp stone.
-                if (wy == room.floorY &&
-                    adx >= room.halfX - 3 && adz >= room.halfZ - 3) {
-                    return emit((Hash3(wx, wy, wz, 0x3C0FFEEu) & 1u)
-                                    ? BlockType::MossCarpet
-                                    : BlockType::GlowMushroom);
-                }
-                if (wy == room.floorY && dx == cornerX && dz == cornerZ)
-                    return emit(BlockType::GlowMushroom);
-                break;
-
-            default: // Pillared hall: a pair of braziers flanking the corner.
-                if (wy == room.floorY + 1 &&
-                    adx == room.halfX - 2 && adz == room.halfZ - 2)
-                    return emit(BlockType::GlowCrystal);
-                break;
-        }
-
-        return true;
-    }
-
-    bool SampleRoom(const DungeonRoom& room, int wx, int wy, int wz,
-                    DungeonSample& out) const {
-        int adx = std::abs(wx - room.centerX);
-        int adz = std::abs(wz - room.centerZ);
-
-        // Solid one-block slab floor spanning the whole room cell.  Every
-        // corridor connects at this exact level, so nothing floats or dips.
-        if (wy == room.floorY - 1 && adx <= room.halfX + 1 && adz <= room.halfZ + 1) {
-            uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF100u);
-            out.active = true;
-            out.type = (h & 3u) != 0u ? BlockType::Cobblestone : BlockType::MossyBrick;
-            return true;
-        }
-
-        // Ceiling.
-        if (wy == room.ceilY && adx <= room.halfX + 1 && adz <= room.halfZ + 1) {
-            out.active = true;
-            out.type = ShellBlock(wx, wy, wz);
-            return true;
-        }
-
-        // Shaft access hole through the slab: the stair below carries on
-        // upward through the surface entrance shaft.
-        if (wy == room.floorY - 1 &&
-            wx >= room.shaftX - 1 && wx <= room.shaftX + 1 &&
-            wz >= room.shaftZ - 1 && wz <= room.shaftZ + 1) {
-            out.active = true;
-            out.type = BlockType::Air;
-            return true;
-        }
-
-        // One extra open layer above the ceiling so corridors, which are
-        // carved two layers higher than the room, always meet the interior.
-        if (wy == room.ceilY + 1 && adx <= room.halfX && adz <= room.halfZ) {
-            out.active = true;
-            out.type = BlockType::Air;
-            return true;
-        }
-
-        if (wy < room.floorY || wy > room.ceilY) return false;
-        if (adx > room.halfX + 1 || adz > room.halfZ + 1) return false;
-
-        // The open interior is resolved by SampleRoomDetails, which also
-        // places props.  Returning false here is what lets those props exist.
-        bool interior = adx <= room.halfX && adz <= room.halfZ;
-        if (!interior) {
-            out.active = true;
-            // A contrasting lower course gives the room a readable base and
-            // breaks up the flat brick wallpaper.
-            if (wy <= room.floorY + 1) {
-                uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xB453u);
-                out.type = (h & 1u) ? BlockType::Cobblestone : BlockType::MossyBrick;
-            } else {
-                out.type = ShellBlock(wx, wy, wz);
-            }
-            return true;
-        }
-        return false;
-    }
-
-    // One straight corridor segment (3 blocks wide, 4 high, flat slab floor).
-    // `alongX` selects whether the corridor runs along world X or Z.  Both
-    // rooms on either side of a cell boundary call this, so the two halves
-    // meet seamlessly.
-    //
-    // Traversal rules: only walking, climbing and gliding exist, and nothing
-    // can be broken, so a corridor must never be interrupted.  There are no
-    // archways, doors, rubble or other obstacles anywhere in it.
-    bool SampleCorridorSegment(const DungeonRoom& room, bool alongX,
-                               int uMin, int uMax, int lateralCenter,
-                               int wx, int wy, int wz, DungeonSample& out) const {
-        // Fixed corridor height keeps the two halves consistent even when the
-        // rooms have slightly different ceiling heights.
-        const int corridorTop = room.floorY + 4;
-        if (wy < room.floorY - 1 || wy > corridorTop) return false;
-
-        int u = alongX ? wx : wz;
-        int v = alongX ? wz : wx;
-        if (u < uMin || u > uMax) return false;
-
-        int lateral = std::abs(v - lateralCenter);
-        if (lateral > 2) return false;
-
-        out.active = true;
-        if (wy == room.floorY - 1) {
-            uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xF100u);
-            out.type = (h & 3u) != 0u ? BlockType::Cobblestone : BlockType::MossyBrick;
-        } else if (lateral <= 1 && wy >= room.floorY && wy <= room.floorY + 3) {
-            out.type = BlockType::Air;
-        } else if (wy == room.floorY + 2 && lateral == 2 && (u % 9 == 0)) {
-            out.type = BlockType::Brazier;
-        } else {
-            // Side walls and the ceiling above the open path.
-            out.type = ShellBlock(wx, wy, wz);
-        }
-        return true;
-    }
-
-    bool SampleCorridor(const DungeonRoom& room, const ColumnContext& ctx,
-                        int wx, int wy, int wz, DungeonSample& out) const {
-        // Corridors are L-shaped: a straight run from the room wall to the
-        // cell boundary, plus a shared connector at that boundary that spans
-        // the offset between the two rooms' centre lines.  The old purely
-        // axis-aligned halves missed each other whenever neighbouring rooms
-        // had different centre offsets.
-        const int eastBoundary  = (room.cellX + 1) * DUNGEON_CELL;
-        const int westBoundary  = room.cellX * DUNGEON_CELL;
-        const int southBoundary = (room.cellZ + 1) * DUNGEON_CELL;
-        const int northBoundary = room.cellZ * DUNGEON_CELL;
-
-        if (const DungeonRoom* east = FindRoom(ctx, room.cellX + 1, room.cellZ)) {
-            if (east->floorY == room.floorY) {
-                if (SampleCorridorSegment(room, true, room.centerX + room.halfX,
-                                          eastBoundary, room.centerZ,
-                                          wx, wy, wz, out))
-                    return true;
-                int z0 = (std::min)(room.centerZ, east->centerZ);
-                int z1 = (std::max)(room.centerZ, east->centerZ);
-                if (SampleCorridorSegment(room, false, z0, z1, eastBoundary,
-                                          wx, wy, wz, out))
-                    return true;
-            }
-        }
-        if (const DungeonRoom* west = FindRoom(ctx, room.cellX - 1, room.cellZ)) {
-            if (west->floorY == room.floorY) {
-                if (SampleCorridorSegment(room, true, westBoundary,
-                                          room.centerX - room.halfX, room.centerZ,
-                                          wx, wy, wz, out))
-                    return true;
-                int z0 = (std::min)(room.centerZ, west->centerZ);
-                int z1 = (std::max)(room.centerZ, west->centerZ);
-                if (SampleCorridorSegment(room, false, z0, z1, westBoundary,
-                                          wx, wy, wz, out))
-                    return true;
-            }
-        }
-
-        if (const DungeonRoom* south = FindRoom(ctx, room.cellX, room.cellZ + 1)) {
-            if (south->floorY == room.floorY) {
-                if (SampleCorridorSegment(room, false, room.centerZ + room.halfZ,
-                                          southBoundary, room.centerX,
-                                          wx, wy, wz, out))
-                    return true;
-                int x0 = (std::min)(room.centerX, south->centerX);
-                int x1 = (std::max)(room.centerX, south->centerX);
-                if (SampleCorridorSegment(room, true, x0, x1, southBoundary,
-                                          wx, wy, wz, out))
-                    return true;
-            }
-        }
-        if (const DungeonRoom* north = FindRoom(ctx, room.cellX, room.cellZ - 1)) {
-            if (north->floorY == room.floorY) {
-                if (SampleCorridorSegment(room, false, northBoundary,
-                                          room.centerZ - room.halfZ, room.centerX,
-                                          wx, wy, wz, out))
-                    return true;
-                int x0 = (std::min)(room.centerX, north->centerX);
-                int x1 = (std::max)(room.centerX, north->centerX);
-                if (SampleCorridorSegment(room, true, x0, x1, northBoundary,
-                                          wx, wy, wz, out))
-                    return true;
-            }
-        }
-        return false;
-    }
-
     // -----------------------------------------------------------------------
     // Final block resolution
     // -----------------------------------------------------------------------
@@ -1477,15 +730,6 @@ struct WorldNoise {
         // Kept for the water pass below; unused when ENABLE_WATER is false.
         [[maybe_unused]] int maxWaterY =
             static_cast<int>(std::clamp(ts.waterHeight, 0.0f, 255.0f));
-
-        // Dungeon samples must also cover the few layers above the terrain
-        // surface.  Entrance wells cut through that band; checking dungeons
-        // only under maxY let the water pass paint over an open shaft and
-        // showed blue "windows" down inside a dungeon.
-        if (wy <= maxY) {
-            DungeonSample ds;
-            if (SampleDungeon(wx, wy, wz, ctx, ds)) return ds.type;
-        }
 
         if (wy <= maxY) {
             CaveHit hit = ProbeCave(static_cast<float>(wx), static_cast<float>(wy),
@@ -1562,15 +806,11 @@ struct WorldNoise {
         return GetBlockType(wx, wy, wz, ctx);
     }
 
-    // Terrain height including surface entrance shafts, so the renderer knows
-    // the player is "underground" while descending a shaft.
+    // Terrain height at a world column, used by the renderer to decide whether
+    // the player is underground.
     float GetSurfaceHeight(float wx, float wz, float& outRiverFactor) const {
         TerrainSample sample = GetTerrainSample(wx, wz);
         outRiverFactor = sample.riverFactor;
-        // Always use the real terrain surface.  Returning the dungeon ceiling
-        // while inside an entrance made the game think the player was outside,
-        // producing bright sky fog and the "floating dungeon" look deep
-        // underground.
         return sample.height;
     }
 

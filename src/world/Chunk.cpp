@@ -434,23 +434,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             return {0.045f, 0.24f, 0.52f};
         case BlockType::Lava:  return {1.00f, 0.36f, 0.06f}; // Molten orange
         case BlockType::Snow:  return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
-        case BlockType::Cobblestone: {
-            float cobble = std::sin(static_cast<float>(wx) * 2.1f + static_cast<float>(wy) * 1.3f +
-                                    static_cast<float>(wz) * 1.7f) * 0.5f + 0.5f;
-            return {0.38f + cobble * 0.08f, 0.38f + cobble * 0.08f, 0.40f + cobble * 0.08f};
-        }
-        case BlockType::DungeonBrick: {
-            // Neutral warm-grey masonry: it reads as stone under both the
-            // orange sconce light and the cool cave ambient, instead of
-            // turning mauve.
-            float brick = static_cast<float>(ColorHash(wx / 2, wy, wz / 2) & 3u) * 0.016f;
-            return {0.30f + brick + n * 0.04f,
-                    0.29f + brick + n * 0.04f,
-                    0.28f + brick + n * 0.04f};
-        }
-        case BlockType::MossyBrick: {
-            return {0.145f + n * 0.03f, 0.215f + n * 0.04f, 0.15f + n * 0.03f};
-        }
         case BlockType::GlowCrystal: {
             return {0.45f, 0.90f, 1.00f};
         }
@@ -465,13 +448,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
         }
         case BlockType::MossCarpet: {
             return {0.16f + n * 0.03f, 0.38f + n * 0.05f, 0.14f + n * 0.03f};
-        }
-        case BlockType::MossStone: {
-            float moss = std::sin(static_cast<float>(wx) * 0.9f +
-                                  static_cast<float>(wz) * 0.7f) * 0.5f + 0.5f;
-            return {0.22f + moss * 0.05f + n * 0.02f,
-                    0.30f + moss * 0.06f + n * 0.03f,
-                    0.21f + moss * 0.03f + n * 0.02f};
         }
         case BlockType::Wood: {
             return {0.33f + n * 0.035f, 0.23f + n * 0.025f, 0.13f + n * 0.02f};
@@ -504,9 +480,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             XMFLOAT3 g = GetBlockColor(BlockType::Grass, wx, wy, wz);
             return {g.x * 0.86f, g.y * 0.92f, g.z * 0.82f};
         }
-        case BlockType::Brazier: {
-            return {1.00f, 0.36f, 0.06f};
-        }
         default: return {1.00f, 0.00f, 1.00f};
     }
 }
@@ -521,7 +494,7 @@ float Chunk::GetBlockMaterial(BlockType type) {
         case BlockType::WaterSolid:  return 1.0f;
         case BlockType::Lava:
         case BlockType::GlowCrystal:
-        case BlockType::Brazier:     return 2.0f; // emissive
+            return 2.0f; // emissive
         // GlowMushroom is emitted as explicit inset geometry with mixed
         // materials, and MossCarpet/Flower are ordinary lit props.
         default:                     return 0.0f;
@@ -556,10 +529,6 @@ void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
         light.color = caps[ColorHash(wx, wz, 17) & 3u];
         light.radius = 8.0f;
         light.intensity = 1.05f;
-    } else if (type == BlockType::Brazier) {
-        light.color = {1.00f, 0.50f, 0.18f};
-        light.radius = 10.0f;
-        light.intensity = 1.55f;
     } else {
         light.color = {1.00f, 0.36f, 0.10f};
         light.radius = 10.0f;
