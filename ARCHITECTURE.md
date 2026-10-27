@@ -107,7 +107,7 @@ Deterministic view (waits for chunks, writes a BMP):
 
 ```powershell
 .\build\Release\VoxWorld.exe --headless --pos=0,80,40 --look=178,10 --time=12 `
-    --shot=build\qa\forest.bmp --shotframes=60
+    --shot=forest.bmp --shotframes=60
 ```
 
 Useful inspection spots:
