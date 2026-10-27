@@ -9,25 +9,27 @@ namespace Shaders {
 
 inline constexpr const char* kWorldVS = R"HLSL(
 struct VSInput {
-    float3 pos      : POSITION;
-    float3 normal   : NORMAL;
-    float3 color    : COLOR;
-    float  ao       : TEXCOORD1;
-    float  skylight : TEXCOORD2;
-    float  material : TEXCOORD3;
-    float  texId    : TEXCOORD4;
-    float2 uv       : TEXCOORD5;
+    float3 pos        : POSITION;
+    float3 normal     : NORMAL;
+    float3 color      : COLOR;
+    float  ao         : TEXCOORD1;
+    float  lightSky   : TEXCOORD2;
+    float  lightBlock : TEXCOORD3;
+    float  material   : TEXCOORD4;
+    float  texId      : TEXCOORD5;
+    float2 uv         : TEXCOORD6;
 };
 struct PSInput {
-    float4 pos      : SV_POSITION;
-    float3 normal   : NORMAL;
-    float3 color    : COLOR;
-    float3 worldPos : TEXCOORD0;
-    float  ao       : TEXCOORD1;
-    float  skylight : TEXCOORD2;
-    float  material : TEXCOORD3;
-    float  texId    : TEXCOORD4;
-    float2 uv       : TEXCOORD5;
+    float4 pos        : SV_POSITION;
+    float3 normal     : NORMAL;
+    float3 color      : COLOR;
+    float3 worldPos   : TEXCOORD0;
+    float  ao         : TEXCOORD1;
+    float  lightSky   : TEXCOORD2;
+    float  lightBlock : TEXCOORD3;
+    float  material   : TEXCOORD4;
+    float  texId      : TEXCOORD5;
+    float2 uv         : TEXCOORD6;
 };
 cbuffer CBPerFrame : register(b0) {
     float4x4 viewProj;
@@ -39,7 +41,8 @@ PSInput main(VSInput input) {
     output.normal   = input.normal;
     output.color    = input.color;
     output.ao       = input.ao;
-    output.skylight = input.skylight;
+    output.lightSky = input.lightSky;
+    output.lightBlock = input.lightBlock;
     output.material = input.material;
     output.texId    = input.texId;
     output.uv       = input.uv;
@@ -58,25 +61,22 @@ cbuffer CBPerFrame : register(b0) {
     float3   sunColor;
     float    fogEnd;
     float3   skyColor;
-    float    ambientStrength;
-    float3   groundColor;
     float    padding;
     float4   fogColor;
-    float4   lightPos[20];
-    float4   lightColor[20];
-    int      lightCount;
-    float3   padding2;
+    // x = night, y = time of day, z = twilight, w = skylight scale.
+    float4   padding2;
 };
 struct PSInput {
-    float4 pos      : SV_POSITION;
-    float3 normal   : NORMAL;
-    float3 color    : COLOR;
-    float3 worldPos : TEXCOORD0;
-    float  ao       : TEXCOORD1;
-    float  skylight : TEXCOORD2;
-    float  material : TEXCOORD3;
-    float  texId    : TEXCOORD4;
-    float2 uv       : TEXCOORD5;
+    float4 pos        : SV_POSITION;
+    float3 normal     : NORMAL;
+    float3 color      : COLOR;
+    float3 worldPos   : TEXCOORD0;
+    float  ao         : TEXCOORD1;
+    float  lightSky   : TEXCOORD2;
+    float  lightBlock : TEXCOORD3;
+    float  material   : TEXCOORD4;
+    float  texId      : TEXCOORD5;
+    float2 uv         : TEXCOORD6;
 };
 
 Texture2DArray blockTex : register(t0);
@@ -115,12 +115,10 @@ float3 Grade(float3 c) {
 float3 Finish(float3 lit, float3 worldPos) {
     float dist      = length(worldPos - cameraPos);
     float fogFactor = smoothstep(fogStart, fogEnd, dist);
-    float3 viewDir  = normalize(worldPos - cameraPos);
-    // padding is the underground flag: caves should not pick up a warm
-    // sun-haze tint on their fog.
-    float sunHaze = (padding < 0.5) ? pow(saturate(dot(viewDir, sunDir)), 6.0) : 0.0;
-    float3 fogTint  = lerp(fogColor.rgb, sunColor * 0.80, sunHaze * 0.45);
-    return Grade(ACESFilm(lerp(lit, fogTint, fogFactor) * 0.74));
+    // The sky shader grades its horizon with the same ACES + exposure.  Fog
+    // therefore has to use that exposure too, or fully fogged terrain lands a
+    // few percent darker than the sky it is supposed to disappear into.
+    return Grade(ACESFilm(lerp(lit, fogColor.rgb, fogFactor) * 0.76));
 }
 
 float4 main(PSInput input) : SV_TARGET {
@@ -165,132 +163,74 @@ float4 main(PSInput input) : SV_TARGET {
     }
 
     // ---- Voxel foliage ----------------------------------------------------
-    // The MagicaVoxel palette is authored as *final* display colour: those
-    // models look right on a flat neutral background.  Lighting them like
-    // terrain therefore changed their hues, because the sky ambient is very
-    // blue (0.24, 0.53, 0.96) - green foliage read cyan and grey rock read
-    // periwinkle.  Instead we keep the authored colour and apply only a
-    // neutral brightness term: sun-facing faces slightly brighter, shaded
-    // ones slightly darker, which preserves the original palette.
+    // The MagicaVoxel palette is authored as *final* display colour, so the
+    // authored hue is preserved and only the voxel brightness is applied.
+    // Foliage is not part of the block grid: it takes the light of the air
+    // cell just above its base (see Chunk::BuildFoliageMesh).
     if (input.material < -0.5) {
         float3 albedo = input.color;
         float faceShade = input.ao;
 
-        // Neutral form shading: no colour is introduced, so the authored hue
-        // survives.  Kept in a narrow band so props never wash out or go
-        // black, matching the authored look.
-        float ndl = max(dot(norm, sunDir), 0.0);
-        float facing = 0.92 + 0.10 * ndl;          // sun-facing a touch brighter
+        float skyLight   = pow(saturate(input.lightSky), 1.35) * padding2.w;
+        float blockLight = pow(saturate(input.lightBlock), 1.15);
+        float light      = max(skyLight, blockLight);
 
-        // Daylight level: full by day, dim at night so props fall into the
-        // same darkness as the terrain without losing their authored hue.
-        // Uses the actual key-light intensity, so sunset dims them too.
-        float keyLight = saturate(sunColor.r * 0.55 + sunColor.g * 0.45);
-        float daylight = 0.22 + 0.78 * keyLight;
-
-        float brightness = facing * (0.86 + 0.14 * faceShade) * daylight;
-
-        // Point lights still warm nearby props (braziers, glow crystals).
-        float3 glow = float3(0.0, 0.0, 0.0);
-        for (int i = 0; i < lightCount; ++i) {
-            float3 toLight = lightPos[i].xyz - input.worldPos;
-            float  dist    = length(toLight);
-            float  radius  = max(lightPos[i].w, 0.001);
-            float  atten   = saturate(1.0 - dist / radius);
-            atten *= atten;
-            float  ndlP    = saturate(dot(norm, toLight / max(dist, 0.001)) * 0.78 + 0.22);
-            glow += lightColor[i].rgb * lightColor[i].a * atten * ndlP;
-        }
-
-        // Very light atmospheric tint, so distant props do not look pasted on.
-        float3 base = albedo * brightness + albedo * glow * 0.6;
-        return float4(Finish(base, input.worldPos), 1.0);
+        return float4(Finish(albedo * light * faceShade, input.worldPos), 1.0);
     }
 
     // ---- Solid terrain ----------------------------------------------------
-    // Grassy terrace risers are only one block tall and would otherwise
-    // read as dark triangular shards.  Light their side pixels like the top
-    // surface while keeping the side texture.
-    if (abs(input.texId - 2.0) < 0.1) {
-        norm = float3(0.0, 1.0, 0.0);
-    }
-    // ---- Shape the light so surfaces read as solid, not flat -------------
-    // The old balance had ambient nearly equal to the sun, so every face was
-    // bright regardless of orientation and the world looked uniformly lit.
-    // Now the sun is the key light, ambient is a modest cool shadow term, and
-    // a warm/cool split (sun vs sky) separates lit faces from shaded ones.
-    float ndotl = max(dot(norm, sunDir), 0.0);
-    float skyExposure = saturate(norm.y * 0.5 + 0.5);
-    float skylightFactor = pow(max(input.skylight, 0.0), 1.35);
+    // ---- Minecraft-style voxel light -------------------------------------
+    // Two 0..15 channels arrive as 0..1 vertex values.  Skylight is worth less
+    // at night (padding2.w) while block light is never scaled, so a torch is
+    // exactly as bright at midnight as at noon.  Effective brightness is the
+    // larger of the two channels.
+    float skyLight   = pow(saturate(input.lightSky), 1.35) * padding2.w;
+    float blockLight = pow(saturate(input.lightBlock), 1.15);
 
-    // Per-face shaping: tops catch the sky, undersides and walls fall away.
-    // This multiplies ambient too, which is what gives boxes their form.
+    // The sky channel picks up the key light's colour (warm at sunset,
+    // moon-blue at night); the block channel is the warm amber of a torch.
+    // Block light deliberately exceeds 1: a level-14 torch should read as a
+    // light source, not just as "slightly brighter than night".
+    float3 keyTint = sunColor /
+        max(dot(sunColor, float3(0.3333, 0.3333, 0.3333)), 0.001);
+    float3 skyLightColor   = lerp(float3(1.0, 1.0, 1.0), saturate(keyTint), 0.35);
+    float3 blockLightColor = float3(1.30, 0.80, 0.42);
+    float3 lightColor = max(skyLightColor * skyLight,
+                            blockLightColor * blockLight);
+
+    // Classic per-face shaping.  It multiplies the voxel light so boxes keep
+    // their form even when every face has the same light level.
     float faceShade = 1.0;
     if (norm.y > 0.5) {
         faceShade = 1.00;       // sky-facing
     } else if (norm.y < -0.5) {
-        faceShade = 0.45;       // underside
+        faceShade = 0.50;       // underside
     } else if (abs(norm.z) > 0.5) {
-        faceShade = 0.78;       // north / south
+        faceShade = 0.80;       // north / south
     } else {
-        faceShade = 0.68;       // east / west
+        faceShade = 0.62;       // east / west
     }
 
-    // Key light: warm sunlight, strong falloff away from the sun direction.
-    // Wrapped slightly so faces grazing the sun still catch some light.
-    float sunWrap = saturate((dot(norm, sunDir) + 0.18) / 1.18);
-    float3 directSun = sunColor * pow(sunWrap, 1.35) * 1.05 * skylightFactor;
-
-    // Shadow term: cool sky from above, warm bounce from the ground below.
-    // The sky colour is strongly blue (0.24, 0.53, 0.96); used raw it tints
-    // every lit surface cyan, so it is pulled toward neutral first.  Greens
-    // stay green, not teal.
-    float skyLuma = dot(skyColor, float3(0.299, 0.587, 0.114));
-    float3 skyTint = lerp(skyColor, float3(skyLuma, skyLuma, skyLuma), 0.45);
-    float3 skyAmbient = skyTint * 0.30;
-    float3 bounce     = groundColor * 0.55;
-    float3 ambient = lerp(bounce, skyAmbient, skyExposure) * ambientStrength;
-
-    // A little of the shadow side is still lit by the sky itself (this is the
-    // "fill" that stops shaded faces going pure black) - but small now.
-    float3 fill = lerp(skyColor * 0.10, skyColor * 0.16, skyExposure) *
-                  skylightFactor;
-
-    // Underground cells get no sky light at all.  A faint, cool "stone glow"
-    // keeps their shadows blue-grey while the warm torch carves out shapes.
-    float3 undergroundAmbient = float3(0.045, 0.052, 0.070) * (1.0 - skylightFactor);
-    undergroundAmbient *= (1.0 + padding * 0.55);
-
-    // AO multiplies everything: crevices read as contact shadow.
-    float3 total = (directSun + ambient * faceShade + fill) * input.ao +
-                   undergroundAmbient;
-
-    // ---- Procedural point lights -----------------------------------------
-    for (int i = 0; i < lightCount; ++i) {
-        float3 toLight = lightPos[i].xyz - input.worldPos;
-        float  dist    = length(toLight);
-        float  radius  = max(lightPos[i].w, 0.001);
-        float  atten   = saturate(1.0 - dist / radius);
-        atten *= atten;
-
-        float3 L   = toLight / max(dist, 0.001);
-        float  ndl = saturate(dot(norm, L) * 0.78 + 0.22);
-        float  flicker = 0.92 + 0.08 * sin(time * 7.0 + i * 2.1);
-
-        total += lightColor[i].rgb * lightColor[i].a * atten * ndl * flicker * input.ao;
+    // Grassy terrace lips are only one block tall.  Full side shading turns
+    // every riser into a dark notch when seen from above, so lift them most of
+    // the way to the top surface (texId 2 is the grass side tile).
+    if (abs(input.texId - 2.0) < 0.1) {
+        faceShade = max(faceShade, 0.86);
     }
 
     float4 tex = blockTex.Sample(blockSampler, float3(input.uv, input.texId));
     clip(tex.a - 0.45);
-    // The block tiles are near-white now (flat colour, see CreateTextureAtlas),
-    // so this multiplier is purely an exposure trim.  It replaces the old
-    // 1.18 boost that used to compensate for the dark patterned textures.
+    // The block tiles are near-white (flat colour, see CreateTextureAtlas),
+    // so this multiplier is purely an exposure trim.
     float3 albedo = input.color * tex.rgb * 0.96;
     // The palette is deliberately saturated: keep the lush greens
     // vivid instead of letting ACES and fog wash them into olive grey.
     float luma = dot(albedo, float3(0.299, 0.587, 0.114));
     albedo = lerp(float3(luma, luma, luma), albedo, 1.16);
-    return float4(Finish(albedo * total, input.worldPos), 1.0);
+
+    // AO multiplies everything: crevices read as contact shadow.
+    float3 lit = albedo * lightColor * faceShade * input.ao;
+    return float4(Finish(lit, input.worldPos), 1.0);
 }
 )HLSL";
 
@@ -313,6 +253,37 @@ float4 main(VSOut input) : SV_TARGET {
     if (rim)  return float4(0.04, 0.05, 0.06, 1.0);
     discard;
     return float4(0, 0, 0, 0);
+}
+)HLSL";
+
+inline constexpr const char* kUiVS = R"HLSL(
+struct VSIn {
+    float2 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+struct PSIn {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+PSIn main(VSIn input) {
+    PSIn output;
+    output.pos = float4(input.pos, 0.0, 1.0);
+    output.uv  = input.uv;
+    return output;
+}
+)HLSL";
+
+inline constexpr const char* kUiPS = R"HLSL(
+Texture2D    uiTex     : register(t0);
+SamplerState uiSampler : register(s0);
+
+struct PSIn {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+float4 main(PSIn input) : SV_TARGET {
+    return uiTex.Sample(uiSampler, input.uv);
 }
 )HLSL";
 
@@ -342,14 +313,10 @@ cbuffer CBPerFrame : register(b0) {
     float3   sunColor;
     float    fogEnd;
     float3   skyColor;
-    float    ambientStrength;
-    float3   groundColor;
     float    padding;
     float4   fogColor;
-    float4   lightPos[20];
-    float4   lightColor[20];
-    int      lightCount;
-    float3   padding2;
+    // x = night, y = time of day, z = twilight, w = skylight scale.
+    float4   padding2;
 };
 struct VSOut {
     float4 pos : SV_POSITION;

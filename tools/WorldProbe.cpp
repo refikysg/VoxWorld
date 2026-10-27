@@ -21,6 +21,8 @@ const char* BlockName(BlockType type) {
         case BlockType::DeepStone: return "deepstone";
         case BlockType::Gravel:    return "gravel";
         case BlockType::Snow:      return "snow";
+        case BlockType::Torch:     return "torch";
+        case BlockType::Glowstone: return "glowstone";
     }
     return "?";
 }

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 bool Renderer::CreateTextureAtlas() {
@@ -14,7 +15,7 @@ bool Renderer::CreateTextureAtlas() {
     // Each tile here is a greyscale detail pattern multiplied by the per-block
     // vertex colour, so one array slice serves every biome tint.
     constexpr int TILE = 16;
-    constexpr int TILES = 9;   // slice 0 = flat white, 1..8 = block detail
+    constexpr int TILES = 11;   // slice 0 = flat white, 1..8 = block detail, 9/10 = lights
     std::vector<uint8_t> pixels(TILES * TILE * TILE * 4, 255);
 
     auto hash = [](int x, int y, int salt) {
@@ -50,6 +51,26 @@ bool Renderer::CreateTextureAtlas() {
                 int v = 249 + static_cast<int>(hash(x / 2, y / 2, 100 + tile) % 7);
                 grey(tile, x, y, v);
             }
+        }
+    }
+
+    // 9: torch.  A bright core that fades toward the edges reads as a flame
+    // once the block's amber vertex colour multiplies it.
+    for (int y = 0; y < TILE; ++y) {
+        for (int x = 0; x < TILE; ++x) {
+            const int dx = std::abs(x - 7);
+            const int dy = std::abs(y - 7);
+            const int core = (std::max)(0, 15 - dx * 2 - dy);
+            grey(9, x, y, 205 + core * 4);
+        }
+    }
+
+    // 10: glowstone.  Dense bright speckles on a warm base, so the cube reads
+    // as a light source even before its flood-filled light reaches the ground.
+    for (int y = 0; y < TILE; ++y) {
+        for (int x = 0; x < TILE; ++x) {
+            const int sparkle = static_cast<int>(hash(x, y, 900) % 5) * 8;
+            grey(10, x, y, 232 + sparkle);
         }
     }
 

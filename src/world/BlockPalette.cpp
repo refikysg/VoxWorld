@@ -151,6 +151,12 @@ XMFLOAT3 Color(BlockType type, int wx, int wy, int wz) {
         }
         case BlockType::Snow:
             return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
+        case BlockType::Torch:
+            // Warm amber; the block-light tint in the shader does the glow,
+            // this is the colour of the stick/flame cube itself.
+            return {0.95f + n * 0.02f, 0.70f + n * 0.03f, 0.28f + n * 0.02f};
+        case BlockType::Glowstone:
+            return {1.00f + n * 0.01f, 0.89f + n * 0.02f, 0.58f + n * 0.02f};
         default:
             return {1.00f, 0.00f, 1.00f};   // magenta: missing palette entry
     }

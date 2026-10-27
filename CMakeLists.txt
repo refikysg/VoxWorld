@@ -16,7 +16,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # nothing but the game.  Enable with:
 #   cmake -S . -B build -DVOX_BUILD_QA_TOOLS=ON
 #   cmake --build build --config Release --target ChunkCheck
-option(VOX_BUILD_QA_TOOLS "Build the headless QA tools (WorldProbe, ChunkCheck)" OFF)
+option(VOX_BUILD_QA_TOOLS "Build the headless QA tools (WorldProbe, ChunkCheck, LightCheck)" OFF)
 
 # Source layout
 #   app/          entry point, camera
@@ -39,13 +39,17 @@ set(VOX_INCLUDE_DIRS
 set(VOX_SOURCES
     src/app/Main.cpp
     src/app/Camera.cpp
+    src/app/Console.cpp
+    src/render/ConsoleOverlay.cpp
     src/render/Renderer.cpp
     src/render/TextureAtlas.cpp
     src/world/BlockPalette.cpp
     src/world/Chunk.cpp
+    src/world/ChunkLight.cpp
     src/world/ChunkMesh.cpp
     src/world/Foliage.cpp
     src/world/TerrainGenerator.cpp
+    src/world/VoxelLight.cpp
     src/world/WorldManager.cpp
 )
 
@@ -80,15 +84,32 @@ if (VOX_BUILD_QA_TOOLS)
         tools/ChunkCheck.cpp
         src/world/BlockPalette.cpp
         src/world/Chunk.cpp
+        src/world/ChunkLight.cpp
         src/world/ChunkMesh.cpp
         src/world/Foliage.cpp
         src/world/TerrainGenerator.cpp
+        src/world/VoxelLight.cpp
     )
     target_include_directories(ChunkCheck PRIVATE ${VOX_INCLUDE_DIRS})
     set_target_properties(ChunkCheck PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${VOX_QA_OUTPUT_DIR}")
 
-    list(APPEND VOX_TARGETS WorldProbe ChunkCheck)
+    # ---- Voxel light model check (console) --------------------------------
+    add_executable(LightCheck EXCLUDE_FROM_ALL
+        tools/LightCheck.cpp
+        src/world/BlockPalette.cpp
+        src/world/Chunk.cpp
+        src/world/ChunkLight.cpp
+        src/world/ChunkMesh.cpp
+        src/world/Foliage.cpp
+        src/world/TerrainGenerator.cpp
+        src/world/VoxelLight.cpp
+    )
+    target_include_directories(LightCheck PRIVATE ${VOX_INCLUDE_DIRS})
+    set_target_properties(LightCheck PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${VOX_QA_OUTPUT_DIR}")
+
+    list(APPEND VOX_TARGETS WorldProbe ChunkCheck LightCheck)
 endif()
 
 # Compiler-specific flags

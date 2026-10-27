@@ -17,6 +17,7 @@
 #include "Renderer.h"
 #include "Camera.h"
 #include "WorldManager.h"
+#include "Console.h"
 
 // Injected by CMake from the VERSION file; fall back for non-CMake builds.
 #ifndef VOX_VERSION
@@ -36,12 +37,19 @@ static bool          g_cursorCaptured = false;
 static bool          g_allowCapture = false;  // first click opts into mouse-look
 
 static HWND          g_hwnd         = nullptr;
-static bool          g_consoleOpen  = false;
-static std::wstring  g_consoleInput;
+static Console       g_console;
 static bool          g_tourAuto     = false;
 static int           g_tourIndex    = 0;
 static float         g_tourTimer    = 0.0f;
 static bool          g_saveShot     = false;
+
+// QA-only: place a torch once the world has settled, so a headless screenshot
+// can show the block-light channel without mouse input.
+static bool          g_torchPending = false;
+static bool          g_torchPlaced  = false;
+static int           g_torchX = 0;
+static int           g_torchY = 0;
+static int           g_torchZ = 0;
 
 struct TourStop {
     const wchar_t* name;
@@ -67,13 +75,11 @@ static constexpr int kTourStopCount =
 
 static void UpdateConsoleTitle() {
     if (!g_hwnd) return;
-    if (!g_consoleOpen) {
-        SetWindowTextW(g_hwnd, L"VoxWorld " VOX_VERSION);
+    if (g_console.IsOpen()) {
+        SetWindowTextW(g_hwnd, L"VoxWorld " VOX_VERSION L" | console");
         return;
     }
-    std::wstring title = L"VoxWorld " VOX_VERSION L" | /tp ";
-    title += g_consoleInput;
-    SetWindowTextW(g_hwnd, title.c_str());
+    SetWindowTextW(g_hwnd, L"VoxWorld " VOX_VERSION);
 }
 
 static void ApplyTourStop(int index) {
@@ -88,21 +94,6 @@ static void ApplyTourStop(int index) {
     g_freezeCamera = true;
 }
 
-static void ParseTeleportConsole() {
-    std::wstring text = g_consoleInput;
-    size_t tp = text.find(L"/tp");
-    if (tp != std::wstring::npos) text = text.substr(tp + 3);
-    for (wchar_t& c : text) if (c == L',') c = L' ';
-    float x = 0.0f, y = 0.0f, z = 0.0f;
-    if (swscanf_s(text.c_str(), L"%f %f %f", &x, &y, &z) == 3 && g_camera) {
-        g_camera->SetPosition({x, y, z});
-        g_freezeCamera = true;
-    }
-    g_consoleOpen = false;
-    g_consoleInput.clear();
-    UpdateConsoleTitle();
-}
-
 static constexpr int WINDOW_WIDTH  = 1600;
 static constexpr int WINDOW_HEIGHT = 900;
 
@@ -110,7 +101,9 @@ static constexpr int WINDOW_HEIGHT = 900;
 // it, so Alt-Tab still left the desktop cursor trapped on the game.  Capture
 // is now directly tied to window focus and is released on every deactivation.
 static void SetCursorCapture(bool capture) {
-    if (g_headless || !g_captureInput || !g_allowCapture) capture = false;
+    if (g_headless || !g_captureInput || !g_allowCapture ||
+        g_console.IsOpen())
+        capture = false;
     if (capture == g_cursorCaptured) return;
 
     if (capture && g_hwnd) {
@@ -131,6 +124,21 @@ static void SetCursorCapture(bool capture) {
     }
 }
 
+static void SetConsoleOpen(bool open) {
+    if (g_console.IsOpen() == open) return;
+    g_console.SetOpen(open);
+    if (open) {
+        // Drop held movement keys and hand the mouse back so the user can read
+        // and type; a later click recaptures for mouse-look.
+        if (g_camera)
+            for (int key = 0; key < 256; ++key)
+                g_camera->SetKeyState(key, false);
+        g_allowCapture = false;
+        SetCursorCapture(false);
+    }
+    UpdateConsoleTitle();
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_DESTROY:
@@ -139,21 +147,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE) {
-            if (g_consoleOpen) {
-                g_consoleOpen = false;
-                g_consoleInput.clear();
-                UpdateConsoleTitle();
+        // While the console is open it owns the keyboard; only F1/Esc close it
+        // and the camera never sees the keystrokes.
+        if (g_console.IsOpen()) {
+            if (wParam == VK_F1 || wParam == VK_ESCAPE) {
+                SetConsoleOpen(false);
                 return 0;
             }
+            g_console.HandleKeyDown(static_cast<unsigned int>(wParam));
+            return 0;
+        }
+        if (wParam == VK_ESCAPE) {
             PostQuitMessage(0);
             g_running = false;
             return 0;
         }
-        if (wParam == VK_F1) {
-            g_consoleOpen = !g_consoleOpen;
-            g_consoleInput.clear();
-            UpdateConsoleTitle();
+        if (wParam == VK_F1 || wParam == VK_OEM_2) {
+            // F1 opens an empty prompt; '/' opens and the WM_CHAR that follows
+            // becomes the first character of a command.
+            SetConsoleOpen(true);
             return 0;
         }
         if (wParam == VK_F2) {
@@ -178,16 +190,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_CHAR:
-        if (g_consoleOpen) {
-            if (wParam == VK_RETURN) {
-                ParseTeleportConsole();
-            } else if (wParam == VK_BACK) {
-                if (!g_consoleInput.empty()) g_consoleInput.pop_back();
-                UpdateConsoleTitle();
-            } else if (wParam >= 32 && wParam < 127) {
-                g_consoleInput.push_back(static_cast<wchar_t>(wParam));
-                UpdateConsoleTitle();
-            }
+        if (g_console.IsOpen()) {
+            g_console.HandleChar(static_cast<wchar_t>(wParam));
             return 0;
         }
         return 0;
@@ -208,18 +212,47 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         auto* raw = reinterpret_cast<RAWINPUT*>(buf.data());
-        if (raw->header.dwType == RIM_TYPEMOUSE && g_camera && g_focused) {
+        if (raw->header.dwType == RIM_TYPEMOUSE && g_camera && g_focused &&
+            !g_console.IsOpen()) {
             g_camera->AddMouseDelta(raw->data.mouse.lLastX, raw->data.mouse.lLastY);
         }
         return 0;
     }
 
     case WM_LBUTTONDOWN:
-        // Opt into mouse-look only when the player clicks the game.  Opening
-        // the executable never steals or clips the desktop cursor.
+        // The first click opts into mouse-look only; after that, clicks edit.
+        if (g_console.IsOpen()) return 0;
         if (!g_headless && g_captureInput) {
-            g_allowCapture = true;
-            SetCursorCapture(true);
+            if (!g_cursorCaptured) {
+                g_allowCapture = true;
+                SetCursorCapture(true);
+                return 0;
+            }
+            if (g_worldManager && g_camera)
+                g_worldManager->BreakBlockAtCursor(*g_camera);
+        }
+        return 0;
+
+    case WM_RBUTTONDOWN:
+        // Right click places a torch on the face under the crosshair.
+        if (g_console.IsOpen()) return 0;
+        if (!g_headless && g_captureInput) {
+            if (!g_cursorCaptured) {
+                g_allowCapture = true;
+                SetCursorCapture(true);
+                return 0;
+            }
+            if (g_worldManager && g_camera) {
+                // Right click places a Torch (14).  Shift places Glowstone
+                // (15); Ctrl places plain Stone, which is the easiest way to
+                // build a roof and watch skylight get cut off.
+                BlockType type = BlockType::Torch;
+                if (GetKeyState(VK_SHIFT) & 0x8000)
+                    type = BlockType::Glowstone;
+                else if (GetKeyState(VK_CONTROL) & 0x8000)
+                    type = BlockType::Stone;
+                g_worldManager->PlaceBlockAtCursor(*g_camera, type);
+            }
         }
         return 0;
 
@@ -312,8 +345,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     bool smokeTest = false;
     bool vsync = false;
     bool benchmark = false;
+    bool startConsole = false;
     int benchmarkFrames = 300;
     std::wstring shotPath;
+    std::wstring startupCommand;
     int shotFrame = 500;
     if (lpCmdLine) {
         smokeTest = wcsstr(lpCmdLine, L"--smoketest") != nullptr;
@@ -340,6 +375,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             if (swscanf_s(timeArg + 7, L"%f", &hour) == 1)
                 startHour = hour;
         }
+        // QA hook: drop a torch in the world once streaming has settled.
+        if (const wchar_t* torchArg = wcsstr(lpCmdLine, L"--torch=")) {
+            int tx = 0, ty = 0, tz = 0;
+            if (swscanf_s(torchArg + 8, L"%d,%d,%d", &tx, &ty, &tz) == 3) {
+                g_torchPending = true;
+                g_torchX = tx;
+                g_torchY = ty;
+                g_torchZ = tz;
+            }
+        }
         if (const wchar_t* shotArg = wcsstr(lpCmdLine, L"--shot=")) {
             const wchar_t* p = shotArg + 7;
             while (*p && *p != L' ') {
@@ -357,6 +402,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         if (wcsstr(lpCmdLine, L"--tour")) startTour = true;
         if (wcsstr(lpCmdLine, L"--freeze") || !shotPath.empty() || startTour)
             g_freezeCamera = true;
+
+        startConsole = wcsstr(lpCmdLine, L"--console") != nullptr;
+
+        // QA/automation: run one console command once the world has settled.
+        // Quoted form supports spaces: --cmd="/time 18"
+        if (const wchar_t* cmdArg = wcsstr(lpCmdLine, L"--cmd=")) {
+            const wchar_t* p = cmdArg + 6;
+            if (*p == L'"') {
+                ++p;
+                while (*p && *p != L'"') startupCommand.push_back(*p++);
+            } else {
+                while (*p && *p != L' ' && *p != L'\t')
+                    startupCommand.push_back(*p++);
+            }
+        }
     }
 
     Renderer renderer;
@@ -377,6 +437,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     // 16 chunks = 256 blocks of loaded radius.
     WorldManager worldManager(renderer, 16);
     g_worldManager = &worldManager;
+    g_console.Initialize(&renderer, &worldManager, &camera);
+    if (startConsole) SetConsoleOpen(true);
     renderer.SetTimeOfDay(startHour);
     if (startTour) {
         g_tourAuto = true;
@@ -388,7 +450,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     // loaded world extends to 256 blocks: a 66-block margin, so a chunk always
     // finishes loading long before it can emerge from the haze, and the fog
     // colour matches the sky horizon exactly, so there is no seam.
-    renderer.SetFog(120.0f, 190.0f, DirectX::XMFLOAT4(0.50f, 0.72f, 1.00f, 1.0f));
+    renderer.SetFog(120.0f, 190.0f);
 
     // Timing
     auto lastTime = std::chrono::high_resolution_clock::now();
@@ -397,6 +459,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     int   totalFrames = 0;
     bool  shotAttempted = false;
     bool  shotSaved = false;
+    bool  startupCommandDone = false;
     bool  benchReady = false;
     int   benchRendered = 0;
     float benchElapsed = 0.0f;
@@ -430,15 +493,36 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         }
 
         // Update
-        if (!g_freezeCamera) camera.Update(dt);
+        if (!g_freezeCamera && !g_console.IsOpen()) camera.Update(dt);
         worldManager.Update(camera);
+
+        // Apply the QA torch only after the surrounding chunks exist, and
+        // before the frame is rendered, so the screenshot includes its light.
+        if (g_torchPending && !g_torchPlaced &&
+            worldManager.GetPendingCount() == 0 &&
+            worldManager.GetLoadedChunkCount() >= worldManager.GetRequiredChunkCount()) {
+            worldManager.PlaceBlock(g_torchX, g_torchY, g_torchZ, BlockType::Torch);
+            g_torchPlaced = true;
+        }
+
+        // Run a startup console command (QA hook) once and show its output.
+        if (!startupCommand.empty() && !startupCommandDone &&
+            worldManager.GetPendingCount() == 0 &&
+            worldManager.GetLoadedChunkCount() >= worldManager.GetRequiredChunkCount()) {
+            g_console.Execute(startupCommand);
+            startupCommandDone = true;
+            if (!g_console.IsOpen()) SetConsoleOpen(true);
+        }
 
         // Render
         renderer.BeginFrame(camera, dt);
         worldManager.Render(renderer);
         // Voxel foliage shares the terrain pipeline and depth buffer.
         renderer.DrawFoliage();
-        renderer.DrawOverlay();
+        if (g_console.IsOpen())
+            renderer.DrawConsole(g_console.Lines(), g_console.Input());
+        else
+            renderer.DrawOverlay();
 
         ++totalFrames;
         if (!shotPath.empty() && !shotAttempted &&
@@ -516,7 +600,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
                << static_cast<int>(std::floor(p.y)) << L","
                << static_cast<int>(std::floor(p.z))
                << L" | U:" << (renderer.IsUnderground() ? 1 : 0);
-            if (!g_consoleOpen) SetWindowText(hwnd, ss.str().c_str());
+            if (!g_console.IsOpen()) SetWindowText(hwnd, ss.str().c_str());
             frameCount = 0;
             fpsTimer -= 1.0f;
         }

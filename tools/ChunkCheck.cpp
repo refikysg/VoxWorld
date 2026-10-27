@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
                 if (i >= jobs.size()) break;
                 auto chunk = std::make_unique<Chunk>(jobs[i].cx, jobs[i].cz);
                 chunk->GenerateTerrain(terrain);
+                chunk->ComputeLight(terrain, nullptr);
                 chunk->BuildMesh(terrain);   // stresses the neighbour sampling
                 chunks[i] = std::move(chunk);
             }

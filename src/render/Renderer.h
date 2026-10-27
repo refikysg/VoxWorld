@@ -10,20 +10,20 @@
 #include <algorithm>
 
 #include "Camera.h"
+#include "ConsoleOverlay.h"
 
 using Microsoft::WRL::ComPtr;
-
-constexpr int MAX_POINT_LIGHTS = 20;
 
 struct Vertex {
     DirectX::XMFLOAT3 position;
     DirectX::XMFLOAT3 normal;
     DirectX::XMFLOAT3 color;
-    float             ao;
-    float             skylight; // 0 = deep underground, 1 = open sky
-    float             material; // -1 = foliage, 0 = terrain, 3 = cloud
-    float             texId;    // slice in the procedural block-texture array
-    DirectX::XMFLOAT2 uv;       // 0..1 block texture coordinates
+    float             ao;         // baked ambient occlusion (1 = open, 0 = crease)
+    float             lightSky;   // skylight 0..1 (level / 15)
+    float             lightBlock; // block light 0..1 (level / 15)
+    float             material;   // -1 = foliage, 0 = terrain, 3 = cloud
+    float             texId;      // slice in the procedural block-texture array
+    DirectX::XMFLOAT2 uv;         // 0..1 block texture coordinates
 };
 
 struct alignas(16) CBPerFrame {
@@ -36,14 +36,11 @@ struct alignas(16) CBPerFrame {
     DirectX::XMFLOAT3 sunColor;
     float             fogEnd;
     DirectX::XMFLOAT3 skyColor;
-    float             ambientStrength;
-    DirectX::XMFLOAT3 groundColor;
     float             padding;
     DirectX::XMFLOAT4 fogColor;
-    DirectX::XMFLOAT4 lightPos[MAX_POINT_LIGHTS];   // xyz = position, w = radius
-    DirectX::XMFLOAT4 lightColor[MAX_POINT_LIGHTS]; // rgb = color, w = intensity
-    int               lightCount;
-    DirectX::XMFLOAT3 padding2;
+    // x = night factor, y = time of day, z = twilight, w = skylight scale
+    // (the time-of-day multiplier applied to the sky-light channel).
+    DirectX::XMFLOAT4 padding2;
 };
 
 struct ChunkGPUData {
@@ -59,6 +56,9 @@ public:
 
     void BeginFrame(const Camera& camera, float dt);
     void DrawOverlay();
+    // In-game command console.  Called only while the console is open.
+    void DrawConsole(const std::vector<std::wstring>& lines,
+                     const std::wstring& input);
     void EndFrame();
 
     ChunkGPUData CreateChunkBuffers(const std::vector<Vertex>& vertices,
@@ -102,10 +102,11 @@ public:
     int GetHeight() const { return m_height; }
     void Resize(int width, int height);
 
-    void SetFog(float start, float end, DirectX::XMFLOAT4 color = {0.66f, 0.80f, 0.93f, 1.0f}) {
+    // Fog is procedurally matched to the sky horizon every frame, so only the
+    // distances are authored here; the colour follows the time of day.
+    void SetFog(float start, float end) {
         m_fogStart = start;
         m_fogEnd   = end;
-        m_fogColor = color;
     }
 
 private:
@@ -113,6 +114,7 @@ private:
     bool CreateRenderTargetAndDepth();
     bool CompileShaders();
     bool CreateInputLayout(ID3DBlob* vsBlob);
+    bool CreateUiResources();
     bool CreateConstantBuffer();
     bool CreateTextureAtlas();
     bool BuildCloudMesh();
@@ -150,6 +152,15 @@ private:
     ComPtr<ID3D11DepthStencilState> m_depthStencilState;
     ComPtr<ID3D11DepthStencilState> m_skyDepthStencilState;
 
+    // Console overlay pipeline: one screen-space textured quad, alpha blended.
+    ComPtr<ID3D11VertexShader>  m_uiVertexShader;
+    ComPtr<ID3D11PixelShader>   m_uiPixelShader;
+    ComPtr<ID3D11InputLayout>   m_uiInputLayout;
+    ComPtr<ID3D11Buffer>        m_uiVertexBuffer;
+    ComPtr<ID3D11BlendState>    m_alphaBlendState;
+    ComPtr<ID3D11SamplerState>  m_uiSampler;
+    ConsoleOverlay              m_consoleOverlay;
+
     CBPerFrame    m_cb{};
     ChunkGPUData  m_cloudMesh;
 
@@ -162,5 +173,4 @@ private:
     bool  m_underground = false;
     float m_fogStart = 100.0f;
     float m_fogEnd   = 200.0f;
-    DirectX::XMFLOAT4 m_fogColor = {0.66f, 0.80f, 0.93f, 1.0f};
 };

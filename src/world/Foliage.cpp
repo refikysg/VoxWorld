@@ -194,7 +194,8 @@ void GetFootprint(Model model, uint8_t yaw, int& outX, int& outZ, int& outY) {
 
 void AppendModel(Placement const& placement,
                  float voxelSize,
-                 float skylight,
+                 float skyLight,
+                 float blockLight,
                  std::vector<Vertex>& vertices,
                  std::vector<uint32_t>& indices) {
     if (placement.model >= Model_Count) return;
@@ -285,7 +286,8 @@ void AppendModel(Placement const& placement,
                         const float shade = FACE_SHADE[face] * placement.tint;
                         vert.color = {r, g, b};
                         vert.ao = shade;
-                        vert.skylight = skylight;
+                        vert.lightSky = skyLight;
+                        vert.lightBlock = blockLight;
                         // -1 routes this geometry to the foliage shading
                         // branch (sun + sky + point lights, no texture).
                         vert.material = -1.0f;

@@ -63,9 +63,11 @@ bool DrawsAtFarDetail(Model model);
 
 // Appends a model's geometry to the vertex/index lists at a world position.
 // `voxelSize` scales the source voxels (1.0 = one block per voxel).
+// The two light values come from the voxel channels at the model's base.
 void AppendModel(Placement const& placement,
                  float voxelSize,
-                 float skylight,
+                 float skyLight,
+                 float blockLight,
                  std::vector<Vertex>& vertices,
                  std::vector<uint32_t>& indices);
 

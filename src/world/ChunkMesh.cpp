@@ -52,6 +52,8 @@ static float BlockTexId(BlockType type, int face) {
         case BlockType::DeepStone:    return 5.0f;
         case BlockType::Gravel:       return 7.0f;
         case BlockType::Snow:         return 8.0f;
+        case BlockType::Torch:        return 9.0f;
+        case BlockType::Glowstone:    return 10.0f;
         default:                      return 0.0f; // flat white
     }
 }
@@ -111,7 +113,8 @@ Chunk::Chunk(int cx, int cz)
     m_heightMap.fill(0);
 }
 
-ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
+ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain,
+                               const EditMap* edits) const {
     ChunkMeshData mesh;
     mesh.chunkX = m_chunkX;
     mesh.chunkZ = m_chunkZ;
@@ -123,7 +126,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
     // AO probes below reuse the noise evaluation of the most recently sampled
     // columns instead of recomputing it for every voxel.
     auto sampleBlock = [&](int x, int y, int z) -> BlockType {
-        return GetNeighborBlock(x, y, z, terrain);
+        return GetNeighborBlock(x, y, z, terrain, edits);
     };
 
     for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
@@ -167,13 +170,13 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                             color = BlockPalette::Color(BlockType::Dirt, wx, y, wz);
                         } else if (faceNy == 0) {
                             // Terraces have a grassy lip: keep the
-                            // vertical face close to the top colour but a
-                            // touch brighter to compensate for losing the sun.
+                            // vertical face close to the top colour so a
+                            // one-block riser reads as a step, not a notch.
                             XMFLOAT3 grass = baseColor;
                             color = {
-                                (std::min)(grass.x * 1.28f, 1.0f),
-                                (std::min)(grass.y * 1.22f, 1.0f),
-                                (std::min)(grass.z * 1.24f, 1.0f)
+                                (std::min)(grass.x * 1.10f, 1.0f),
+                                (std::min)(grass.y * 1.08f, 1.0f),
+                                (std::min)(grass.z * 1.08f, 1.0f)
                             };
                         }
                     } else if (block == BlockType::Snow && faceNy <= 0) {
@@ -206,7 +209,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                         // Softer contact shadows.  The old 0.38 floor turned
                         // every 1-block terrace edge into a black fin; voxel
                         // worlds need readable shaded sides.
-                        static constexpr float AO_TABLE[4] = { 0.70f, 0.83f, 0.94f, 1.0f };
+                        static constexpr float AO_TABLE[4] = { 0.60f, 0.76f, 0.90f, 1.0f };
                         aoVal[v] = AO_TABLE[aoLevel];
                     }
 
@@ -219,26 +222,61 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                             aoVal[v] = 1.0f;
                     }
 
-                    // Skylight calculation:
-                    // Checks if the face vertex is exposed to open sky (or how deep it is under an overhang/ceiling)
-                    float faceSkyLight = 1.0f;
-                    {
-                        int checkX = std::clamp(nx, 0, CHUNK_SIZE_X - 1);
-                        int checkZ = std::clamp(nz, 0, CHUNK_SIZE_Z - 1);
-                        int highestSolidInCol = m_heightMap[checkZ * CHUNK_SIZE_X + checkX];
-                        if (ny < highestSolidInCol) {
-                            // Under solid blocks: skylight attenuates with depth
-                            // like classic voxel light levels, so overhangs and
-                            // overhangs read as genuinely darker.
-                            int depthUnderCeiling = highestSolidInCol - ny;
-                            float clamped = 1.0f - (depthUnderCeiling * 0.18f);
-                            faceSkyLight = clamped > 0.03f ? clamped : 0.03f;
-                        }
-                    }
-
-                    // Add 4 vertices
+                    // Add 4 vertices.  Smooth lighting averages the light of
+                    // the air cells around each vertex (the face cell plus the
+                    // three in-plane neighbours already probed for AO), so a
+                    // torch or a shadow edge produces a gradient across the
+                    // quad instead of one flat value per face.
                     for (int v = 0; v < 4; ++v) {
+                        int skySum = 0;
+                        int blockSum = 0;
+                        int lightSamples = 0;
+
+                        for (int s = -1; s < 3; ++s) {
+                            const int ox = (s < 0) ? FACE_DIR[face][0]
+                                                   : AO_NEIGHBORS[face][v][s][0];
+                            const int oy = (s < 0) ? FACE_DIR[face][1]
+                                                   : AO_NEIGHBORS[face][v][s][1];
+                            const int oz = (s < 0) ? FACE_DIR[face][2]
+                                                   : AO_NEIGHBORS[face][v][s][2];
+                            if (sampleBlock(x + ox, y + oy, z + oz) != BlockType::Air)
+                                continue;
+
+                            const uint8_t packed =
+                                GetPackedLight(x + ox, y + oy, z + oz);
+                            skySum   += VoxelLight::SkyLevel(packed);
+                            blockSum += VoxelLight::BlockLevel(packed);
+                            ++lightSamples;
+                        }
+
+                        // The face cell is always air, so this is defensive.
+                        if (lightSamples == 0) {
+                            const uint8_t packed = GetPackedLight(
+                                x + FACE_DIR[face][0],
+                                y + FACE_DIR[face][1],
+                                z + FACE_DIR[face][2]);
+                            skySum   = VoxelLight::SkyLevel(packed);
+                            blockSum = VoxelLight::BlockLevel(packed);
+                            lightSamples = 1;
+                        }
+
                         Vertex vert;
+                        float skyLevel = static_cast<float>(skySum) /
+                                         (lightSamples * 15.0f);
+                        float blockLevel = static_cast<float>(blockSum) /
+                                           (lightSamples * 15.0f);
+                        // Trees are props, not blocks, so their canopies are
+                        // not in the light grid.  The baked footprint shade
+                        // restores that missing shadow on the ground.
+                        skyLevel *= GetCanopyShade(x, z) / 255.0f;
+                        // A light-emitting block is drawn fullbright: the
+                        // cell next to it only holds emission-1, which would
+                        // otherwise leave the source darker than its own glow.
+                        if (VoxelLight::Emission(block) > 0) {
+                            skyLevel = 1.0f;
+                            blockLevel = 1.0f;
+                        }
+
                         float vertexY = static_cast<float>(y) + FACE_VERTS[face][v][1];
                         vert.position = {
                             worldXBase + x + FACE_VERTS[face][v][0],
@@ -250,9 +288,10 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                             FACE_NORMALS[face][1],
                             FACE_NORMALS[face][2]
                         };
-                        vert.color    = color;
-                        vert.ao       = aoVal[v];
-                        vert.skylight = faceSkyLight;
+                        vert.color      = color;
+                        vert.ao         = aoVal[v];
+                        vert.lightSky   = skyLevel;
+                        vert.lightBlock = blockLevel;
                         vert.material = 0.0f;   // opaque terrain
                         vert.texId    = BlockTexId(block, face);
                         vert.uv       = FaceUV(face, v);

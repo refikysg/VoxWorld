@@ -199,7 +199,8 @@ bool Renderer::BuildCloudMesh() {
                         vert.normal   = {FN[f][0], FN[f][1], FN[f][2]};
                         vert.color    = {tone, tone, tone};
                         vert.ao       = ao;
-                        vert.skylight = 1.0f;
+                        vert.lightSky = 1.0f;
+                        vert.lightBlock = 0.0f;
                         vert.material = 3.0f;   // cloud
                         vert.texId    = 0.0f;
                         vert.uv       = {0.0f, 0.0f};
@@ -227,15 +228,19 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
     if (!CreateDeviceAndSwapChain(hwnd))  return false;
     if (!CreateRenderTargetAndDepth())    return false;
     if (!CompileShaders())                return false;
+    if (!CreateUiResources())             return false;
     if (!CreateConstantBuffer())          return false;
     if (!CreateTextureAtlas())            return false;
     if (!BuildCloudMesh())                return false;
     SetupRasterizer();
+    if (!m_consoleOverlay.Initialize(m_device.Get(), m_context.Get()))
+        return false;
 
     return true;
 }
 
 void Renderer::Shutdown() {
+    m_consoleOverlay.Shutdown();
     if (m_context) m_context->ClearState();
 }
 
@@ -388,6 +393,43 @@ bool Renderer::CompileShaders() {
                                      &m_crosshairPixelShader);
     if (FAILED(hr)) return false;
 
+    // Console overlay quad.
+    ComPtr<ID3DBlob> uiVsBlob, uiVsErrors;
+    hr = D3DCompile(Shaders::kUiVS, strlen(Shaders::kUiVS), "UiVS", nullptr, nullptr,
+                    "main", "vs_5_0", compileFlags, 0, &uiVsBlob, &uiVsErrors);
+    if (FAILED(hr)) {
+        if (uiVsErrors)
+            OutputDebugStringA((char*)uiVsErrors->GetBufferPointer());
+        return false;
+    }
+    hr = m_device->CreateVertexShader(uiVsBlob->GetBufferPointer(),
+                                      uiVsBlob->GetBufferSize(), nullptr,
+                                      &m_uiVertexShader);
+    if (FAILED(hr)) return false;
+
+    D3D11_INPUT_ELEMENT_DESC uiLayout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    };
+    hr = m_device->CreateInputLayout(uiLayout, 2,
+                                     uiVsBlob->GetBufferPointer(),
+                                     uiVsBlob->GetBufferSize(),
+                                     &m_uiInputLayout);
+    if (FAILED(hr)) return false;
+
+    ComPtr<ID3DBlob> uiPsBlob, uiPsErrors;
+    hr = D3DCompile(Shaders::kUiPS, strlen(Shaders::kUiPS), "UiPS", nullptr, nullptr,
+                    "main", "ps_5_0", compileFlags, 0, &uiPsBlob, &uiPsErrors);
+    if (FAILED(hr)) {
+        if (uiPsErrors)
+            OutputDebugStringA((char*)uiPsErrors->GetBufferPointer());
+        return false;
+    }
+    hr = m_device->CreatePixelShader(uiPsBlob->GetBufferPointer(),
+                                     uiPsBlob->GetBufferSize(), nullptr,
+                                     &m_uiPixelShader);
+    if (FAILED(hr)) return false;
+
     // Input layout
     return CreateInputLayout(vsBlob.Get());
 }
@@ -399,14 +441,48 @@ bool Renderer::CreateInputLayout(ID3DBlob* vsBlob) {
         {"COLOR",    0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT,       0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0}, // ao
         {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT,       0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0}, // skylight
-        {"TEXCOORD", 3, DXGI_FORMAT_R32_FLOAT,       0, 44, D3D11_INPUT_PER_VERTEX_DATA, 0}, // material
-        {"TEXCOORD", 4, DXGI_FORMAT_R32_FLOAT,       0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0}, // texture slice
-        {"TEXCOORD", 5, DXGI_FORMAT_R32G32_FLOAT,    0, 52, D3D11_INPUT_PER_VERTEX_DATA, 0}, // uv
+        {"TEXCOORD", 3, DXGI_FORMAT_R32_FLOAT,       0, 44, D3D11_INPUT_PER_VERTEX_DATA, 0}, // block light
+        {"TEXCOORD", 4, DXGI_FORMAT_R32_FLOAT,       0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0}, // material
+        {"TEXCOORD", 5, DXGI_FORMAT_R32_FLOAT,       0, 52, D3D11_INPUT_PER_VERTEX_DATA, 0}, // texture slice
+        {"TEXCOORD", 6, DXGI_FORMAT_R32G32_FLOAT,    0, 56, D3D11_INPUT_PER_VERTEX_DATA, 0}, // uv
     };
 
-    HRESULT hr = m_device->CreateInputLayout(layout, 8,
+    HRESULT hr = m_device->CreateInputLayout(layout, 9,
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_inputLayout);
     return SUCCEEDED(hr);
+}
+
+bool Renderer::CreateUiResources() {
+    struct UiVertex { float x, y, u, v; };
+
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth      = 6 * sizeof(UiVertex);
+    bd.Usage          = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(m_device->CreateBuffer(&bd, nullptr, &m_uiVertexBuffer)))
+        return false;
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter         = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU       = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressV       = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressW       = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+    sd.MaxLOD         = D3D11_FLOAT32_MAX;
+    if (FAILED(m_device->CreateSamplerState(&sd, &m_uiSampler)))
+        return false;
+
+    D3D11_BLEND_DESC blend{};
+    blend.RenderTarget[0].BlendEnable    = TRUE;
+    blend.RenderTarget[0].SrcBlend       = D3D11_BLEND_SRC_ALPHA;
+    blend.RenderTarget[0].DestBlend      = D3D11_BLEND_INV_SRC_ALPHA;
+    blend.RenderTarget[0].BlendOp        = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].SrcBlendAlpha  = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blend.RenderTarget[0].BlendOpAlpha   = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    return SUCCEEDED(m_device->CreateBlendState(&blend, &m_alphaBlendState));
 }
 
 bool Renderer::CreateConstantBuffer() {
@@ -484,8 +560,6 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
 
     XMFLOAT3 camPos  = camera.GetPosition();
     XMFLOAT3 forward = camera.GetForwardVector();
-    XMFLOAT3 right   = camera.GetRightVector();
-    XMFLOAT3 up      = camera.GetUpVector();
     m_cameraPos = camPos;
     m_cameraForward = forward;
 
@@ -550,29 +624,16 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     XMFLOAT3 sunLight = mix3(sunLow, sunHigh, highSun);
     sunColor = useMoon ? scale3(moonColor, 0.30f) : sunLight;
 
-    // `day` collapses to zero the moment the sun touches the horizon, which
-    // made all ambient, sky and fog colours jump straight to night values
-    // while the sky was still glowing orange.  Light the world by how much
-    // key light actually exists instead, so dusk is a genuine transition.
-    auto clamp01 = [](float v) {
-        return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-    };
-    const float keyLevel = clamp01((sunColor.x + sunColor.y + sunColor.z) / 3.0f
-                                   * 0.85f + 0.12f);
-
+    // The sky colour is driven by how much daylight there is.  Do not derive
+    // it from the key light: at night that still contains the moon, which left
+    // the sky a bright daytime blue behind a dark landscape.
     XMFLOAT3 daySky   = {0.24f, 0.53f, 0.96f};
     XMFLOAT3 duskSky  = {1.05f, 0.52f, 0.28f};   // warmer and brighter at sunset
-    XMFLOAT3 nightSky = {0.085f, 0.115f, 0.255f};
-    XMFLOAT3 skyColor = mix3(nightSky, daySky, keyLevel);
+    XMFLOAT3 nightSky = {0.045f, 0.070f, 0.170f};
+    XMFLOAT3 skyColor = mix3(nightSky, daySky, day);
     // Dusk is the brightest sky of the day in real terms; without pushing it
     // here the amber glow only existed in the background, not in the light.
     skyColor = mix3(skyColor, duskSky, twilight * 0.85f);
-
-    XMFLOAT3 dayGround   = {0.30f, 0.26f, 0.21f};
-    XMFLOAT3 duskGround  = {0.30f, 0.18f, 0.12f};
-    XMFLOAT3 nightGround = {0.075f, 0.085f, 0.13f};
-    XMFLOAT3 groundColor = mix3(nightGround, dayGround, keyLevel);
-    groundColor = mix3(groundColor, duskGround, twilight * 0.6f);
 
     // Fog colour must equal the sky's HORIZON colour exactly, otherwise fully
     // fogged terrain forms a flat band that is a slightly different blue from
@@ -586,21 +647,19 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
         skyColor.y * 1.08f + sunColor.y * 0.18f,
         skyColor.z * 1.28f + sunColor.z * 0.18f,
     };
-    // Keep a little of the authored fog tint so the haze still reads as air,
-    // but stay close enough that no seam is visible.
-    XMFLOAT3 tintFog = {m_fogColor.x, m_fogColor.y, m_fogColor.z};
-    XMFLOAT3 fogColor = mix3(horizonFog, tintFog, 0.12f);
+    // Fog is the sky horizon colour exactly.  There is no separate authored
+    // tint any more: that is what made fog lag behind the sky at sunset and
+    // stay a flat daytime blue at night.
+    XMFLOAT3 fogColor = horizonFog;
 
     float clearColor[4] = {fogColor.x, fogColor.y, fogColor.z, 1.0f};
     m_context->ClearRenderTargetView(m_rtv.Get(), clearColor);
     m_context->ClearDepthStencilView(m_dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 
-    // Player-held torch (soft, local fill).  World lights are appended below.
-    XMFLOAT3 torchPos = {
-        camPos.x + forward.x * 0.5f + right.x * 0.3f - up.x * 0.2f,
-        camPos.y + forward.y * 0.5f + right.y * 0.3f - up.y * 0.2f,
-        camPos.z + forward.z * 0.5f + right.z * 0.3f - up.z * 0.2f
-    };
+    // Sky light keeps its level 15 at night; the time of day scales what that
+    // level is worth.  Block light is never scaled, which is why a torch in a
+    // cave looks the same at noon and midnight.
+    const float skyLightScale = 0.30f + 0.70f * smooth(-0.18f, 0.28f, elevation);
 
     CBPerFrame cb{};
     cb.viewProj     = XMMatrixTranspose(viewProj);
@@ -610,18 +669,8 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.sunDir       = lightDir;
     cb.sunColor     = sunColor;
     cb.skyColor     = skyColor;
-    // Ambient is a shadow-side term now, not the main light.  Bright day keeps
-    // some sky fill; twilight cools it further; night drops to moonlight.
-    // With the sun as key light, ambient only needs to lift shadows: enough
-    // at noon for readable shade, a little extra at dusk so the transition
-    // does not crush to black.
-    // Ambient carries the scene at the edges of the day, when the sun is low
-    // and no longer hits upward faces.  Dusk therefore gets the biggest
-    // ambient of the cycle - that is what keeps a sunset readable.
-    cb.ambientStrength = 0.55f + 0.35f * keyLevel + 0.75f * twilight;
-    cb.groundColor  = groundColor;
     cb.padding      = m_underground ? 1.0f : 0.0f; // underground flag for fog
-    cb.padding2     = XMFLOAT3(night, m_timeOfDay, twilight);
+    cb.padding2     = XMFLOAT4(night, m_timeOfDay, twilight, skyLightScale);
 
     if (m_underground) {
         // Close, cold fog gives the underground depth and hides its far end.
@@ -633,19 +682,6 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
         cb.fogEnd   = m_fogEnd;
         cb.fogColor = XMFLOAT4(fogColor.x, fogColor.y, fogColor.z, 1.0f);
     }
-
-    // In the open the handheld light is a subtle warm fill; underground it
-    // becomes the player's main light source.  Without this boost, flying
-    // below the surface would be almost unreadable.  It also picks up a little
-    // strength after sunset.
-    float torchRadius    = m_underground ? 16.0f : 12.0f;
-    float torchIntensity = m_underground ? 1.05f : 0.50f + night * 0.18f;
-
-    int lightCount = 0;
-    cb.lightPos[lightCount]   = XMFLOAT4(torchPos.x, torchPos.y, torchPos.z, torchRadius);
-    cb.lightColor[lightCount] = XMFLOAT4(1.00f, 0.58f, 0.28f, torchIntensity);
-    ++lightCount;
-    cb.lightCount = lightCount;
 
     m_cb = cb;
     m_context->UpdateSubresource(m_constantBuffer.Get(), 0, nullptr, &cb, 0, 0);
@@ -693,6 +729,61 @@ void Renderer::DrawOverlay() {
         m_context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
         m_context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
     }
+}
+
+void Renderer::DrawConsole(const std::vector<std::wstring>& lines,
+                           const std::wstring& input) {
+    if (!m_consoleOverlay.Update(m_width, m_height, lines, input)) return;
+
+    ID3D11ShaderResourceView* srv = m_consoleOverlay.GetTexture();
+    if (!srv || !m_uiVertexBuffer || !m_uiVertexShader || !m_uiPixelShader)
+        return;
+
+    int left = 0, top = 0, right = 0, bottom = 0;
+    m_consoleOverlay.GetPanelRect(left, top, right, bottom);
+    if (right <= left || bottom <= top) return;
+
+    const float x0 = -1.0f + 2.0f * static_cast<float>(left) / m_width;
+    const float x1 = -1.0f + 2.0f * static_cast<float>(right) / m_width;
+    const float y0 =  1.0f - 2.0f * static_cast<float>(top) / m_height;
+    const float y1 =  1.0f - 2.0f * static_cast<float>(bottom) / m_height;
+
+    struct UiVertex { float x, y, u, v; };
+    const UiVertex verts[6] = {
+        {x0, y0, 0.0f, 0.0f}, {x1, y0, 1.0f, 0.0f}, {x0, y1, 0.0f, 1.0f},
+        {x1, y0, 1.0f, 0.0f}, {x1, y1, 1.0f, 1.0f}, {x0, y1, 0.0f, 1.0f},
+    };
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_context->Map(m_uiVertexBuffer.Get(), 0,
+                              D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return;
+    std::memcpy(mapped.pData, verts, sizeof(verts));
+    m_context->Unmap(m_uiVertexBuffer.Get(), 0);
+
+    m_context->OMSetDepthStencilState(m_skyDepthStencilState.Get(), 0);
+    m_context->OMSetBlendState(m_alphaBlendState.Get(), nullptr, 0xFFFFFFFF);
+    m_context->RSSetState(m_skyRasterizerState.Get());
+    m_context->IASetInputLayout(m_uiInputLayout.Get());
+    m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    UINT stride = sizeof(UiVertex);
+    UINT offset = 0;
+    m_context->IASetVertexBuffers(0, 1, m_uiVertexBuffer.GetAddressOf(),
+                                  &stride, &offset);
+    m_context->VSSetShader(m_uiVertexShader.Get(), nullptr, 0);
+    m_context->PSSetShader(m_uiPixelShader.Get(), nullptr, 0);
+    m_context->PSSetShaderResources(0, 1, &srv);
+    m_context->PSSetSamplers(0, 1, m_uiSampler.GetAddressOf());
+    m_context->Draw(6, 0);
+
+    // Restore the world pipeline for the next frame.
+    m_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    m_context->OMSetDepthStencilState(m_depthStencilState.Get(), 0);
+    m_context->RSSetState(m_rasterizerState.Get());
+    m_context->IASetInputLayout(m_inputLayout.Get());
+    m_context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
+    m_context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
 }
 
 void Renderer::EndFrame() {

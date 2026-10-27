@@ -3,6 +3,8 @@
 #include "Renderer.h"
 #include "TerrainGenerator.h"
 #include "Foliage.h"
+#include "WorldBlocks.h"
+#include "VoxelLight.h"
 #include <cstdint>
 #include <array>
 #include <vector>
@@ -24,7 +26,8 @@ public:
     Chunk(int cx, int cz);
 
     void GenerateTerrain(const TerrainGenerator& terrain);
-    ChunkMeshData BuildMesh(const TerrainGenerator& terrain) const;
+    ChunkMeshData BuildMesh(const TerrainGenerator& terrain,
+                            const EditMap* edits = nullptr) const;
 
     // Voxel foliage (MagicaVoxel assets): the per-column decorations this
     // chunk owns, plus the mesh built from them.  Kept separate from the
@@ -37,11 +40,52 @@ public:
     BlockType GetBlock(int x, int y, int z) const;
     void      SetBlock(int x, int y, int z, BlockType type);
 
+    // ---- Voxel light -----------------------------------------------------
+    // One byte per padded cell: high nibble = skylight, low nibble = block
+    // light.  The one-block border is part of the chunk so the mesher can
+    // smooth-shade faces on the chunk edge without touching a neighbour.
+    static constexpr int LIGHT_PAD    = 1;
+    static constexpr int LIGHT_SIZE_X = CHUNK_SIZE_X + 2 * LIGHT_PAD;
+    static constexpr int LIGHT_SIZE_Y = CHUNK_SIZE_Y + 2 * LIGHT_PAD;
+    static constexpr int LIGHT_SIZE_Z = CHUNK_SIZE_Z + 2 * LIGHT_PAD;
+    static constexpr int LIGHT_VOLUME = LIGHT_SIZE_X * LIGHT_SIZE_Y * LIGHT_SIZE_Z;
+
+    // Rebuilds both channels for this chunk and its halo.  `edits` supplies
+    // blocks outside the chunk that the terrain generator cannot know about.
+    // Returns true when any stored cell changed, so the caller can skip a
+    // remesh when an edit did not affect light.
+    bool ComputeLight(const TerrainGenerator& terrain, const EditMap* edits);
+
+    // Applies the world edit overlay to this chunk (used on load).  Updates
+    // the column height map for edited columns.
+    void ApplyEdits(const EditMap& edits);
+
+    // Recomputes the cached "highest non-air block" for one column after an
+    // edit changed it.
+    void RecomputeColumnHeight(int x, int z);
+    void BuildCanopyShade();
+
+    // Padded light access; x/z may be -1..16 and y -1..256.
+    uint8_t GetPackedLight(int x, int y, int z) const;
+    int     GetSkyLight(int x, int y, int z) const {
+        return VoxelLight::SkyLevel(GetPackedLight(x, y, z));
+    }
+    int     GetBlockLight(int x, int y, int z) const {
+        return VoxelLight::BlockLevel(GetPackedLight(x, y, z));
+    }
+
+    // Foliage is not part of the light grid, so tree canopies get a baked
+    // ground shade: a soft footprint shadow that multiplies skylight only.
+    // 255 = open, lower = darker.  It is built from this chunk's own trees.
+    uint8_t GetCanopyShade(int x, int z) const;
+
 private:
     int m_chunkX;
     int m_chunkZ;
     std::array<BlockType, CHUNK_VOLUME> m_blocks;
     std::array<int16_t, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_heightMap;
+    std::array<uint8_t, LIGHT_VOLUME> m_light{};
+    std::array<uint8_t, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_canopyShade{};
 
     // Blended colour of the top block of each column.  One biome palette is
     // blended into the next instead of switching texture at a hard line,
@@ -65,7 +109,13 @@ private:
         return y * (CHUNK_SIZE_X * CHUNK_SIZE_Z) + z * CHUNK_SIZE_X + x;
     }
 
-    BlockType GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain) const;
+    static int LightIndex(int x, int y, int z) {
+        return ((y + LIGHT_PAD) * LIGHT_SIZE_Z + (z + LIGHT_PAD)) * LIGHT_SIZE_X +
+               (x + LIGHT_PAD);
+    }
+
+    BlockType GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain,
+                               const EditMap* edits = nullptr) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
     bool IsOccluding(int x, int y, int z, const TerrainGenerator& terrain) const;
     void SampleFoliage(const TerrainGenerator& terrain, int wx, int wz, int maxY,

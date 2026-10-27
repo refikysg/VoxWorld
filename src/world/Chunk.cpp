@@ -1,6 +1,7 @@
 #include "Chunk.h"
 #include "BlockPalette.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace DirectX;
@@ -63,6 +64,82 @@ void Chunk::GenerateTerrain(const TerrainGenerator& terrain) {
             SampleFoliage(terrain, wx, wz, maxY, ctx);
         }
     }
+
+    BuildCanopyShade();
+}
+
+// Tree canopies are MagicaVoxel props, not blocks, so the block light grid
+// cannot see them.  This bakes a soft column shadow under each tree footprint
+// and the mesher multiplies skylight by it.  Block light is deliberately left
+// alone, so a torch under a tree still works.
+void Chunk::BuildCanopyShade() {
+    m_canopyShade.fill(255);
+
+    const int baseX = m_chunkX * CHUNK_SIZE_X;
+    const int baseZ = m_chunkZ * CHUNK_SIZE_Z;
+
+    for (const Foliage::Placement& p : m_foliage) {
+        int fx = 0, fz = 0, fy = 0;
+        Foliage::GetFootprint(p.model, p.yaw, fx, fz, fy);
+
+        const float vs = Foliage::VoxelScale(p.model, Foliage::Detail::Near);
+        const int worldFx = (std::max)(1, static_cast<int>(std::ceil(fx * vs)));
+        const int worldFz = (std::max)(1, static_cast<int>(std::ceil(fz * vs)));
+        const int worldFy = (std::max)(1, static_cast<int>(std::ceil(fy * vs)));
+
+        // Ground cover is too short to cast a useful canopy shadow.
+        if (worldFy < 4) continue;
+
+        const float cx = static_cast<float>(p.x) + (worldFx - 1) * 0.5f;
+        const float cz = static_cast<float>(p.z) + (worldFz - 1) * 0.5f;
+        const float rx = (std::max)(0.75f, worldFx * 0.5f);
+        const float rz = (std::max)(0.75f, worldFz * 0.5f);
+
+        for (int dz = -1; dz <= worldFz; ++dz) {
+            for (int dx = -1; dx <= worldFx; ++dx) {
+                const int wx = p.x + dx;
+                const int wz = p.z + dz;
+                const int lx = wx - baseX;
+                const int lz = wz - baseZ;
+                if (static_cast<unsigned>(lx) >= CHUNK_SIZE_X ||
+                    static_cast<unsigned>(lz) >= CHUNK_SIZE_Z)
+                    continue;
+
+                const float nx = (wx + 0.5f - cx) / rx;
+                const float nz = (wz + 0.5f - cz) / rz;
+                const float d  = std::sqrt(nx * nx + nz * nz);
+                if (d > 1.12f) continue;
+
+                const float shade = 0.58f + 0.34f * (std::min)(d, 1.0f);
+                uint8_t& dst = m_canopyShade[lz * CHUNK_SIZE_X + lx];
+                dst = (std::min)(dst, static_cast<uint8_t>(shade * 255.0f));
+            }
+        }
+    }
+
+    // Soften the footprint edge; without this the shadow ends on the block
+    // grid and reads as a square stamped into the grass.
+    const auto source = m_canopyShade;
+    for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
+        for (int x = 0; x < CHUNK_SIZE_X; ++x) {
+            int sum = 0;
+            for (int oz = -1; oz <= 1; ++oz) {
+                for (int ox = -1; ox <= 1; ++ox) {
+                    const int sx = std::clamp(x + ox, 0, CHUNK_SIZE_X - 1);
+                    const int sz = std::clamp(z + oz, 0, CHUNK_SIZE_Z - 1);
+                    sum += source[sz * CHUNK_SIZE_X + sx];
+                }
+            }
+            m_canopyShade[z * CHUNK_SIZE_X + x] = static_cast<uint8_t>(sum / 9);
+        }
+    }
+}
+
+uint8_t Chunk::GetCanopyShade(int x, int z) const {
+    if (static_cast<unsigned>(x) >= CHUNK_SIZE_X ||
+        static_cast<unsigned>(z) >= CHUNK_SIZE_Z)
+        return 255;
+    return m_canopyShade[z * CHUNK_SIZE_X + x];
 }
 
 // One decoration per eligible surface column (sparse enough to read as a
@@ -188,7 +265,19 @@ ChunkMeshData Chunk::BuildFoliageMesh(Foliage::Detail detail) const {
         if (detail == Foliage::Detail::Far &&
             !Foliage::DrawsAtFarDetail(p.model))
             continue;
-        Foliage::AppendModel(p, Foliage::VoxelScale(p.model, detail), 0.92f,
+
+        // Foliage is not part of the block grid, so it takes the light of the
+        // air cell just above its base.  Sampling exactly at the base can land
+        // inside the one-block terrace lip that PlaceModel deliberately allows,
+        // which reads as an opaque cell and turns the whole prop black.
+        const int lx = p.x - m_chunkX * CHUNK_SIZE_X;
+        const int lz = p.z - m_chunkZ * CHUNK_SIZE_Z;
+        const int ly = std::clamp(p.y + 1, 0, CHUNK_SIZE_Y - 1);
+        const uint8_t light = GetPackedLight(lx, ly, lz);
+
+        Foliage::AppendModel(p, Foliage::VoxelScale(p.model, detail),
+                             VoxelLight::SkyLevel(light) / 15.0f,
+                             VoxelLight::BlockLevel(light) / 15.0f,
                              mesh.vertices, mesh.indices);
     }
     return mesh;
@@ -213,7 +302,58 @@ void Chunk::SetBlock(int x, int y, int z, BlockType type) {
     m_blocks[BlockIndex(x, y, z)] = type;
 }
 
-BlockType Chunk::GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain) const {
+void Chunk::ApplyEdits(const EditMap& edits) {
+    const int baseX = m_chunkX * CHUNK_SIZE_X;
+    const int baseZ = m_chunkZ * CHUNK_SIZE_Z;
+
+    bool dirty[CHUNK_SIZE_X * CHUNK_SIZE_Z] = {};
+    bool any = false;
+
+    for (const auto& [pos, type] : edits) {
+        const int lx = pos.x - baseX;
+        const int lz = pos.z - baseZ;
+        if (lx < 0 || lx >= CHUNK_SIZE_X ||
+            lz < 0 || lz >= CHUNK_SIZE_Z ||
+            pos.y < 0 || pos.y >= CHUNK_SIZE_Y)
+            continue;
+        if (GetBlock(lx, pos.y, lz) == type) continue;
+
+        SetBlock(lx, pos.y, lz, type);
+        dirty[lz * CHUNK_SIZE_X + lx] = true;
+        any = true;
+    }
+
+    if (!any) return;
+    for (int z = 0; z < CHUNK_SIZE_Z; ++z)
+        for (int x = 0; x < CHUNK_SIZE_X; ++x)
+            if (dirty[z * CHUNK_SIZE_X + x])
+                RecomputeColumnHeight(x, z);
+}
+
+void Chunk::RecomputeColumnHeight(int x, int z) {
+    if (x < 0 || x >= CHUNK_SIZE_X || z < 0 || z >= CHUNK_SIZE_Z) return;
+    int highest = 0;
+    for (int y = CHUNK_SIZE_Y - 1; y >= 0; --y) {
+        if (GetBlock(x, y, z) != BlockType::Air) {
+            highest = y;
+            break;
+        }
+    }
+    m_heightMap[z * CHUNK_SIZE_X + x] = static_cast<int16_t>(highest);
+}
+
+uint8_t Chunk::GetPackedLight(int x, int y, int z) const {
+    if (y < 0) return 0;
+    if (y >= CHUNK_SIZE_Y)
+        return VoxelLight::Pack(VoxelLight::kMaxLevel, 0);
+
+    x = std::clamp(x, -LIGHT_PAD, CHUNK_SIZE_X + LIGHT_PAD - 1);
+    z = std::clamp(z, -LIGHT_PAD, CHUNK_SIZE_Z + LIGHT_PAD - 1);
+    return m_light[LightIndex(x, y, z)];
+}
+
+BlockType Chunk::GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain,
+                                  const EditMap* edits) const {
     if (y < 0) return BlockType::Stone;             // Below world: solid bedrock
     if (y >= CHUNK_SIZE_Y) return BlockType::Air;   // Above world: air
 
@@ -222,9 +362,11 @@ BlockType Chunk::GetNeighborBlock(int x, int y, int z, const TerrainGenerator& t
         return GetBlock(x, y, z);
     }
 
-    // Border voxel in adjacent chunk: query deterministic world generation
+    // Border voxel in adjacent chunk: a placed/broken block wins over the
+    // deterministic generator, then fall back to the generator.
     int wx = m_chunkX * CHUNK_SIZE_X + x;
     int wz = m_chunkZ * CHUNK_SIZE_Z + z;
+    if (const BlockType* edit = FindEdit(edits, wx, y, wz)) return *edit;
     return terrain.GetVoxelAt(wx, y, wz);
 }
 
