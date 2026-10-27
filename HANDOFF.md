@@ -212,20 +212,17 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
   typing is captured, the mouse is released, Up/Down walks history.
   `--console` opens it at startup and `--cmd="/time 18"` runs one command once
   the world has settled (used for the screenshot QA).
-- **Art presets.**  `render/Presets.*` defines six looks — `vivid` (the old
-  look, default), `pastel`, `cinematic`, `retro`, `alpine`, `noir`.  A preset
-  carries the block `Palette`, sky/key-light/night colours, voxel light
-  exponents and torch colour, tone curve (exposure/saturation/contrast), AO
-  strength and cloud response.  The constants travel in `CBPerFrame`
+- **Fixed cinematic look.**  The art direction is baked in (no runtime style
+  switcher).  `kDefaultPalette` in `world/BlockPalette.cpp` holds every block
+  colour; `Renderer::BeginFrame` holds the sky/sun colours and the
+  `Look constants` block (exposure 0.74, saturation 0.90, contrast 1.05,
+  AO 1.0, light exponents 1.45/1.25, block colour (1.40, 0.72, 0.32) at 1.15,
+  grass-lip lift 0.80, cloud response 1.0).  These ride in `CBPerFrame`
   (`grade`, `lightShader`, `padding3`, `surface`, `extra`), so the terrain and
-  sky shaders share one `Grade()` and cannot drift.
-  `BlockPalette` is now data-driven (`SetActive` + `Version`);
-  `WorldManager::RefreshPaletteChunks` remeshes up to 48 stale chunks per
-  frame, nearest first, so switching restyles the visible world in ~1 s with
-  no stall and without recomputing light.
-  Console: `/preset` lists (active marked), `/preset <name>` switches
-  (unique prefix OK).  CLI: `--preset=<id>`.  Scripts: `--cmd="preset noir |
-  time 22 | torch"` chains with `|`.  Gallery: `docs/presets/`.
+  sky shaders share one `Grade()` and cannot drift.  The values are exactly
+  what the old `cinematic` preset produced (verified pixel-for-pixel against
+  its render).  `BlockPalette` stays data-driven (`Palette` + `Color(palette,
+  ...)`) so retuning is one table.
 
 ### Verification (this working tree)
 
@@ -238,9 +235,9 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 | `--headless --tour` | 8/8 frames written |
 | `--benchmark --benchframes=300` | ~1245 fps, 797 chunks |
 | Console `--cmd="/time 18"` / `/light` / `/torch` | command output and placement verified in screenshots |
-| Preset switch (`--preset=` and `/preset`) | all six rendered; gallery in `docs/presets/` |
-| Scripted chain `--cmd="preset noir \| time 22 \| torch"` | runs all three; verified |
-| Docs screenshots | `docs/lighting/{day,sunset,night-torch}.png` |
+| Baked cinematic look | matches the old `cinematic` preset render (299/1.44M px differ, drifting clouds only) |
+| Scripted chain `--cmd="time 22 \| torch"` | runs both; verified |
+| Docs screenshots | `docs/lighting/{day,sunset,night-torch}.png`, `docs/console.png` |
 
 ### Known gaps
 
@@ -254,10 +251,10 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
   chunk border can leave a small unshaded strip in the neighbour.
 - The console overlay uses GDI and has no scrolling or tab completion; the log
   keeps the last 200 lines and the panel shows the last screenful.
-- A preset switch only restyles the chunks it reaches (48/frame, nearest
-  first); far loaded chunks keep the old palette until they stream back in.
-- Preset colours are per-vertex, so a future per-block accent variation would
-  need either a texture change or a second palette channel.
+- Colours are baked per vertex, so editing the palette restyles only chunks
+  loaded (or remeshed) afterwards.  A runtime style switcher was prototyped
+  and removed on purpose — do not reintroduce it without solving the remesh
+  cost properly.
 
 ### Suggested commit split
 
@@ -267,5 +264,5 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 4. Editing overlay + input + relight/remesh.
 5. Fog / AO / canopy shade.
 6. Console overlay + commands.
-7. Art presets (`Presets.*`, data-driven `BlockPalette`, shader uniforms).
+7. Cinematic look baked in (palette table + `Look constants`).
 8. Docs.

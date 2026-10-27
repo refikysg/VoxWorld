@@ -3,7 +3,6 @@
 #include <Windows.h>
 
 #include "Camera.h"
-#include "Presets.h"
 #include "Renderer.h"
 #include "WorldManager.h"
 
@@ -105,7 +104,6 @@ std::wstring Console::CurrentTimeText() const {
 
 void Console::PrintHelp() {
     Print(L"Commands:");
-    Print(L"  /preset [name]           switch art preset (Tab list)");
     Print(L"  /help                    this list");
     Print(L"  /time [0-24|day|noon|sunset|night|midnight|add <h>]");
     Print(L"  /tp <x> <y> <z>          teleport the free camera");
@@ -152,27 +150,6 @@ void Console::Execute(const std::wstring& command) {
     iss >> token;
     std::wstring name = Lower(token);
     if (!name.empty() && name[0] == L'/') name.erase(0, 1);
-
-    if (name == L"preset" || name == L"presets" || name == L"look") {
-        std::wstring arg;
-        if (!(iss >> arg)) {
-            // No argument: list every preset with the active one marked.
-            Print(L"Art presets (use /preset <name>):");
-            Print(NarrowToWide(Presets::List().c_str()));
-            return;
-        }
-        std::string keyId;
-        for (wchar_t c : arg) keyId.push_back(static_cast<char>(c));
-        const int index = Presets::Find(keyId);
-        if (index < 0) {
-            Print(L"!unknown preset '" + arg + L"' - try /preset");
-            return;
-        }
-        Presets::Apply(index);
-        Print(L"preset " + NarrowToWide(Presets::Active().name) + L" (" +
-              NarrowToWide(Presets::Active().id) + L")");
-        return;
-    }
 
     if (name == L"help") {
         PrintHelp();

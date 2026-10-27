@@ -2,10 +2,8 @@
 
 // Block colour palette.
 //
-// A palette is plain data so the same code can drive several art styles.  The
-// active one is a global that the console switches at runtime; chunks record
-// the palette version they were built with, so a switch only remeshes the
-// chunks that are actually visible instead of the whole world at once.
+// A palette is plain data so the colour ramp lives in one place instead of
+// being spread through the switch in BlockPalette.cpp.
 //
 // The surface does not switch texture at a biome edge: the ground colour drifts
 // from grass into stone into snow.  The block TYPE still changes at a
@@ -53,10 +51,5 @@ DirectX::XMFLOAT3 BlendedSurfaceColor(int wx, int wz,
 // ---- Active palette ------------------------------------------------------
 void           SetActive(const Palette& palette);
 const Palette& Active();
-
-// Bumped on every SetActive, even for an identical definition, so the world
-// knows which chunks still need remeshing.
-uint32_t Version();
-void     BumpVersion();
 
 } // namespace BlockPalette

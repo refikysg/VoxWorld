@@ -51,39 +51,33 @@ float Smooth01(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-// The default palette, kept as the literal the original code used.
+// The block palette.  One fixed set of colours: deep, slightly desaturated
+// foliage with cool stone, so the warm key light and the amber block light
+// read against it instead of competing with an already-bright ground.
 constexpr Palette kDefaultPalette = {
-    /* grassDeep   */ {0.260f, 0.440f, 0.090f},
-    /* grassLush   */ {0.460f, 0.600f, 0.130f},
-    /* grassDry    */ {0.600f, 0.500f, 0.140f},
-    /* dirt        */ {0.500f, 0.350f, 0.220f},
-    /* stoneCool   */ {0.450f, 0.470f, 0.520f},
-    /* stoneWarm   */ {0.560f, 0.540f, 0.500f},
-    /* deepStone   */ {0.260f, 0.290f, 0.360f},
-    /* gravel      */ {0.500f, 0.490f, 0.470f},
-    /* snow        */ {0.800f, 0.850f, 0.920f},
-    /* torch       */ {0.950f, 0.700f, 0.280f},
-    /* glowstone   */ {1.000f, 0.890f, 0.580f},
+    /* grassDeep   */ {0.170f, 0.330f, 0.100f},
+    /* grassLush   */ {0.360f, 0.500f, 0.140f},
+    /* grassDry    */ {0.560f, 0.450f, 0.140f},
+    /* dirt        */ {0.420f, 0.300f, 0.200f},
+    /* stoneCool   */ {0.350f, 0.400f, 0.460f},
+    /* stoneWarm   */ {0.480f, 0.450f, 0.400f},
+    /* deepStone   */ {0.200f, 0.220f, 0.300f},
+    /* gravel      */ {0.420f, 0.420f, 0.420f},
+    /* snow        */ {0.720f, 0.780f, 0.860f},
+    /* torch       */ {0.950f, 0.640f, 0.240f},
+    /* glowstone   */ {1.000f, 0.850f, 0.520f},
     /* noiseScale  */ 1.0f,
 };
 
 Palette  g_active = kDefaultPalette;
-uint32_t g_version = 1;
 
 } // namespace
 
 namespace BlockPalette {
 
-void SetActive(const Palette& palette) {
-    g_active = palette;
-    ++g_version;
-}
+void SetActive(const Palette& palette) { g_active = palette; }
 
 const Palette& Active() { return g_active; }
-
-uint32_t Version() { return g_version; }
-
-void BumpVersion() { ++g_version; }
 
 XMFLOAT3 BlendedSurfaceColor(int wx, int wz,
                              const TerrainGenerator::TerrainSample& ts) {

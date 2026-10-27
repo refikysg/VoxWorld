@@ -25,17 +25,16 @@ Version and dates are placeholders until the first tagged release; update
   `--console` and `--cmd="/time 18"`.
 - Baked canopy shade under tree footprints (skylight only), so trees ground
   themselves instead of floating on uniformly lit grass.
-- Art presets: six complete looks (`vivid`, `pastel`, `cinematic`, `retro`,
-  `alpine`, `noir`) spanning palette, sky colours, voxel light response, tone
-  curve and AO strength.  Switch live with `/preset <name>` (or `--preset=<id>`);
-  stale chunks are restyled a few dozen per frame, so there is no stall.
-- Console scripts: `--cmd="preset noir | time 22 | torch"` chains commands
-  with `|`.
+- Console scripts: `--cmd="time 22 | torch"` chains commands with `|`.
 
 ### Changed
 
-- Block colours moved from hard-coded literals to a data-driven `Palette` that
-  every preset supplies; `BlockPalette::Color` reads the active one.
+- New cinematic art direction: deeper, slightly desaturated foliage with cool
+  stone, a lower exposure (0.74), an S-curve that keeps shadows dense, and a
+  teal-shadow / warm-highlight split.  Night's sky-light floor drops to 0.22,
+  so torches read as strong warm pools.
+- Block colours moved from the switch in `BlockPalette::Color` to a `Palette`
+  data struct (`kDefaultPalette`), so the whole colour ramp is one table.
 - Terrain and foliage shading now comes from the voxel light channels instead
   of directional sunlight + hemispheric ambient; night is driven by a
   sky-light scale rather than a global ambient term.
@@ -51,6 +50,9 @@ Version and dates are placeholders until the first tagged release; update
 
 ### Removed
 
+- The runtime art-preset switcher (`/preset`, `--preset=`, `Presets.*`,
+  `BlockPalette::Version` and the incremental palette remesh).  The chosen
+  look is now fixed in the code.
 - `MAX_POINT_LIGHTS`, the forward point-light loop, and the hand-held torch
   fill light.
 

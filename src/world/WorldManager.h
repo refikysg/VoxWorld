@@ -63,7 +63,6 @@ private:
         ChunkGPUData           gpuData;
         ChunkGPUData           foliageNear;   // full detail, near player
         ChunkGPUData           foliageFar;    // coarse detail, distance culled
-        uint32_t               paletteVersion = 0; // BlockPalette::Version() used
     };
 
     struct CompletedMesh {
@@ -85,11 +84,6 @@ private:
     void RelightAround(int wx, int wy, int wz);
     void RelightChunk(LoadedChunk& lc, const EditMap& edits);
     static bool EditsNearChunk(const EditMap& edits, int cx, int cz);
-
-    // Remeshes a few chunks whose colours were built with an older palette,
-    // nearest first, so a preset switch restyles the visible world in about a
-    // frame's worth of budget instead of one long stall.
-    void RefreshPaletteChunks(Renderer& renderer);
 
     Renderer& m_renderer;
 

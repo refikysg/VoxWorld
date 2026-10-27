@@ -65,17 +65,17 @@ cbuffer CBPerFrame : register(b0) {
     float4   fogColor;
     // x = night, y = time of day, z = twilight, w = skylight scale.
     float4   padding2;
-    // xyz = block-light colour of the active preset.
+    // xyz = block-light colour.
     float4   padding3;
-    // ---- Art preset (see Presets.h) ---------------------------------------
+    // ---- Look constants ---------------------------------------------------
     // x = exposure, y = saturation, z = contrast, w = AO strength
     float4   grade;
     // x = sky-light exponent, y = block-light exponent,
     // z = sky-light colour weight, w = block-light intensity
     float4   lightShader;
-    // x = grass-shade lift, y = unused, z = unused, w = unused
+    // x = grass-shade lift, yzw unused
     float4   surface;
-    // x = cloud light response, y = flat-colour switch, z = unused, w = unused
+    // x = cloud light response, yzw unused
     float4   extra;
 };
 struct PSInput {
@@ -334,7 +334,7 @@ cbuffer CBPerFrame : register(b0) {
     // x = night, y = time of day, z = twilight, w = skylight scale.
     float4   padding2;
     float4   padding3;
-    // ---- Art preset (see Presets.h) ---------------------------------------
+    // ---- Look constants ---------------------------------------------------
     // x = exposure, y = saturation, z = contrast, w = AO strength
     float4   grade;
     float4   lightShader;

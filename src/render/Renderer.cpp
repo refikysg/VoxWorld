@@ -1,7 +1,6 @@
 #define NOMINMAX
 #include "Renderer.h"
 #include "Shaders.h"
-#include "Presets.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -619,9 +618,8 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
 
     // Daylight colour follows the sun; it is not faded by `day`, which drops
     // to zero at the horizon and killed every sunset.
-    const Preset& preset = Presets::Active();
-    XMFLOAT3 sunLow  = preset.sunLow;
-    XMFLOAT3 sunHigh = preset.sunHigh;
+    XMFLOAT3 sunLow  = {1.20f, 0.52f, 0.18f};   // deep orange near the horizon
+    XMFLOAT3 sunHigh = {1.22f, 1.02f, 0.86f};   // warm white at noon
     float highSun = smooth(0.02f, 0.55f, elevation);
     XMFLOAT3 sunLight = mix3(sunLow, sunHigh, highSun);
     sunColor = useMoon ? scale3(moonColor, 0.30f) : sunLight;
@@ -629,9 +627,9 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     // The sky colour is driven by how much daylight there is.  Do not derive
     // it from the key light: at night that still contains the moon, which left
     // the sky a bright daytime blue behind a dark landscape.
-    XMFLOAT3 daySky   = preset.daySky;
-    XMFLOAT3 duskSky  = preset.duskSky;
-    XMFLOAT3 nightSky = preset.nightSky;
+    XMFLOAT3 daySky   = {0.22f, 0.40f, 0.78f};
+    XMFLOAT3 duskSky  = {1.15f, 0.48f, 0.22f};   // warmer and brighter at sunset
+    XMFLOAT3 nightSky = {0.020f, 0.035f, 0.090f};
     XMFLOAT3 skyColor = mix3(nightSky, daySky, day);
     // Dusk is the brightest sky of the day in real terms; without pushing it
     // here the amber glow only existed in the background, not in the light.
@@ -660,10 +658,9 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
 
     // Sky light keeps its level 15 at night; the time of day scales what that
     // level is worth.  Block light is never scaled, which is why a torch in a
-    // cave looks the same at noon and midnight.  The night floor is a preset
-    // choice: some styles want a readable navy, others near-black.
-    const float skyLightScale = preset.nightSkyLevel +
-        (1.0f - preset.nightSkyLevel) * smooth(-0.18f, 0.28f, elevation);
+    // cave looks the same at noon and midnight.  The 0.22 floor keeps night
+    // dark; a torch has to earn its own light.
+    const float skyLightScale = 0.22f + 0.78f * smooth(-0.18f, 0.28f, elevation);
 
     CBPerFrame cb{};
     cb.viewProj     = XMMatrixTranspose(viewProj);
@@ -676,17 +673,20 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.padding      = m_underground ? 1.0f : 0.0f; // underground flag for fog
     cb.padding2     = XMFLOAT4(night, m_timeOfDay, twilight, skyLightScale);
 
-    // ---- Art preset ------------------------------------------------------
-    cb.grade       = XMFLOAT4(preset.exposure, preset.saturation,
-                              preset.contrast, preset.aoStrength);
-    // lightShader.w is the block-light intensity; the colour rides in padding3
-    // (xyz), which the terrain shader reads only once, at the light step.
-    cb.lightShader = XMFLOAT4(preset.skyLightExponent, preset.blockLightExponent,
-                              preset.skyTintWeight, preset.blockLightIntensity);
-    cb.padding3     = XMFLOAT4(preset.blockLightColor.x, preset.blockLightColor.y,
-                               preset.blockLightColor.z, 0.0f);
-    cb.surface = XMFLOAT4(preset.grassShadeLift, 0.0f, 0.0f, 0.0f);
-    cb.extra   = XMFLOAT4(preset.cloudLightResponse, 0.0f, 0.0f, 0.0f);
+    // ---- Look constants --------------------------------------------------
+    // Deep shadows and a teal-shadow / warm-highlight split.  These are fixed
+    // (no runtime style switching): keep them in one place, next to the sky
+    // colours above, when adjusting the art direction.
+    constexpr float kExposure = 0.74f;
+    cb.grade = XMFLOAT4(kExposure, /* saturation */ 0.90f,
+                        /* contrast   */ 1.05f, /* AO strength */ 1.0f);
+    // Sky-light exponent, block-light exponent, sky colour weight, block
+    // intensity.  lightShader.w is the block-light intensity; its colour rides
+    // in padding3.xyz.
+    cb.lightShader = XMFLOAT4(1.45f, 1.25f, 0.45f, 1.15f);
+    cb.padding3    = XMFLOAT4(1.40f, 0.72f, 0.32f, 0.0f);
+    cb.surface     = XMFLOAT4(0.80f, 0.0f, 0.0f, 0.0f);   // grass lip lift
+    cb.extra       = XMFLOAT4(1.0f, 0.0f, 0.0f, 0.0f);    // cloud light response
 
     if (m_underground) {
         // Close, cold fog gives the underground depth and hides its far end.

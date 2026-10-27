@@ -35,9 +35,10 @@ textures, models or shader files.
     per column on grass (rocks also on gravel).
   - Props are rigid, so a model is only placed where its whole footprint sits
     on flat ground; near/far LOD drops small props but never rescales.
-- **Art presets:** six complete looks (palette, sky, light response, tone
-  curve, AO) switchable live from the console with `/preset`.  Doing the same
-  world in several styles is the fastest way to pick one.
+- **Cinematic art direction:** deep, slightly desaturated palette, low
+  exposure, dense shadows and a teal-shadow / warm-highlight grade.  The block
+  palette, sky and tone curve are all plain data in one place each, so the
+  look can be retuned without touching the renderer down the line.
 - **Voxel lighting (block game model):**
   - Two independent 4-bit channels per air cell: **sky light** and **block
     light**, each 0-15.
@@ -120,7 +121,6 @@ red.
 
 | Command | Effect |
 |---|---|
-| `/preset [name]` | List art presets, or switch to one (see below) |
 | `/help` | List commands |
 | `/time [0-24]` | Set the hour; also `day`, `noon`, `sunset`, `night`, `midnight`, `add <h>` |
 | `/tp <x> <y> <z>` | Teleport the free camera |
@@ -136,40 +136,31 @@ red.
 For automation, `--console` opens the panel at startup and
 `--cmd="/time 18"` runs one command as soon as the world has settled (use the
 quoted form for commands containing spaces).  Commands can be chained with
-`|`: `--cmd="preset noir | time 22 | torch"`.
+`|`: `--cmd="time 22 | torch"`.
 
 ---
 
-## Art presets
+## Art direction
 
-A preset is the whole look in one switch: block palette, sky and key-light
-colours, the voxel light response (exponents, night floor, torch colour), the
-tone curve (exposure, saturation, contrast), ambient-occlusion strength and
-cloud response.  Styles are compared in the same world without restarting.
+The look is fixed and lives in three places, all of them plain data:
 
-```
-/preset            list every preset, active one marked
-/preset noir       switch (a unique prefix such as "cin" also works)
-```
-
-| Preset | Look |
+| What | Where |
 |---|---|
-| `vivid` | Saturated sunny grade — the original engine look (default) |
-| `pastel` | Soft pastel wash: lifted shadows, gentle saturation, hazy bright sky |
-| `cinematic` | Deep shadows, teal shadow / warm highlight split, crisper light |
-| `retro` | Retrowave: teal ground under a violet sky, hot amber torches |
-| `alpine` | Cool, crisp, high-contrast daylight with neutral shadows |
-| `noir` | Near-monochrome blue-grey, graphic contrast, bright warm light pools |
+| Block colours (grass climate ramp, dirt, stone, snow, emitters) | `kDefaultPalette` in `world/BlockPalette.cpp` |
+| Sky, key light, night floor, fog | `Renderer::BeginFrame` |
+| Exposure, saturation, contrast, AO strength, light exponents, torch colour | the `Look constants` block in `Renderer::BeginFrame` |
 
-![Preset overview](docs/presets/overview.png)
+The style is a **cinematic** one: deep, slightly desaturated foliage with cool
+stone, a low exposure (`0.74`), an S-curve that keeps the shadows dense, and a
+teal-shadow / warm-highlight split in the tone curve.  Skylight dominates by
+day; at night the sky-light floor drops to `0.22`, so a torch has to earn its
+own light and reads as a strong warm pool against a near-black landscape.
 
-Switching is live.  Palette changes are applied to the chunks in view over the
-next frames (nearest first, a few dozen per frame), so the whole world restyles
-in about a second without a stall; light-shader and tone-curve changes take
-effect on the same frame.  From the command line, `--preset=<id>` picks the
-look before the first frame is drawn.
+![Daytime](docs/lighting/day.png)
 
-![Switching a preset from the console](docs/presets/console-preset.png)
+Colour is baked per vertex at mesh time, so changing a palette entry restyles
+newly loaded chunks immediately and already-loaded ones when they next stream
+in (or on the next edit).  This is static art direction, not a runtime toggle.
 
 ---
 
@@ -212,7 +203,6 @@ cmake --build build --config Release
 | `--torch=x,y,z` | QA hook: place a torch at this air coordinate once chunks settle |
 | `--console` | Open the command console at startup |
 | `--cmd="/time 18"` | Run console commands once chunks settle (`\|` chains several) |
-| `--preset=<id>` | Start with an art preset (`vivid`, `pastel`, `cinematic`, `retro`, `alpine`, `noir`) |
 | `--tour` | Warp through eight curated locations, saving `tour_XX_<name>.bmp`, then exit |
 | `--headless` | Never show the window and never capture the mouse; safe for background QA |
 | `--noinput` | Do not hide, clip or recenter the cursor |
@@ -356,14 +346,13 @@ VoxWorld/
     |-- core/
     |   `-- ThreadPool.h        # std::jthread worker pool
     |-- render/
-    |   |-- Renderer.h / .cpp   # D3D11 device, frame constants, draw, clouds
-    |   |-- Presets.h / .cpp    # Art presets: palette, sky, light and grade
+    |   |-- Renderer.h / .cpp   # D3D11 device, frame constants, look, draw, clouds
     |   |-- ConsoleOverlay.h/.cpp  # GDI text panel uploaded as a D3D texture
     |   |-- Shaders.h           # ALL HLSL, as constexpr string literals
     |   `-- TextureAtlas.cpp    # Procedural 11-slice block texture array
     |-- world/
     |   |-- BlockType.h         # The block enum (solid cubes + light emitters)
-    |   |-- BlockPalette.h/.cpp # Data-driven palette, active one switchable
+    |   |-- BlockPalette.h/.cpp # Block colour palette (one fixed look)
     |   |-- TerrainGenerator.h/.cpp  # Height, slope, surface block sampling
     |   |-- Chunk.h/.cpp        # Chunk storage, terrain fill, foliage placement
     |   |-- ChunkLight.cpp      # Per-chunk light volume (chunk + 16-block halo)

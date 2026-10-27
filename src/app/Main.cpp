@@ -20,7 +20,6 @@
 #include "Camera.h"
 #include "WorldManager.h"
 #include "Console.h"
-#include "Presets.h"
 
 // Injected by CMake from the VERSION file; fall back for non-CMake builds.
 #ifndef VOX_VERSION
@@ -352,7 +351,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     int benchmarkFrames = 300;
     std::wstring shotPath;
     std::wstring startupCommand;
-    std::wstring presetArg;
     int shotFrame = 500;
     if (lpCmdLine) {
         smokeTest = wcsstr(lpCmdLine, L"--smoketest") != nullptr;
@@ -410,7 +408,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
 
         // QA/automation: run one console command once the world has settled.
         // Quoted form supports spaces: --cmd="/time 18".  Several commands can
-        // be chained with '|': --cmd="preset noir | time 22 | shot look.bmp"
+        // be chained with '|': --cmd="time 22 | shot look.bmp"
         if (const wchar_t* cmdArg = wcsstr(lpCmdLine, L"--cmd=")) {
             const wchar_t* p = cmdArg + 6;
             if (*p == L'"') {
@@ -425,25 +423,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         if (wcsstr(lpCmdLine, L"--freeze") || !shotPath.empty() || startTour ||
             !startupCommand.empty())
             g_freezeCamera = true;
-
-        // --preset=<id> applies an art preset before the first frame, so the
-        // very first screenshot already uses it.
-        if (const wchar_t* presetName = wcsstr(lpCmdLine, L"--preset=")) {
-            presetName += 9;
-            while (*presetName && *presetName != L' ' && *presetName != L'\t')
-                presetArg.push_back(*presetName++);
-        }
-    }
-
-    // --preset=<id> applies an art preset before the first frame, so the very
-    // first screenshot already uses it.  An unknown id falls back to vivid.
-    if (!presetArg.empty()) {
-        std::string id;
-        for (wchar_t c : presetArg)
-            id.push_back(static_cast<char>(c));
-        for (char& c : id) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        const int index = Presets::Find(id);
-        Presets::Apply(index < 0 ? 0 : index);
     }
 
     Renderer renderer;
