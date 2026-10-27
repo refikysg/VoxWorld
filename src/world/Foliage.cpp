@@ -75,9 +75,9 @@ Model PickSurfaceModel(int wx, int wz, float height,
          std::cos(fz * 0.43f - fx * 0.31f) * 0.15f) > 0.10f;
 
     if (forest) {
-        if (roll < 260u) return PickVariant(Kind::Grass, h >> 3);
-        if (roll < 330u) return PickVariant(Kind::Plant, h >> 9);
-        if (roll < 370u) return PickVariant(Kind::Bloom, h >> 5);
+        if (roll < 200u) return PickVariant(Kind::Grass, h >> 3);
+        if (roll < 260u) return PickVariant(Kind::Plant, h >> 9);
+        if (roll < 300u) return PickVariant(Kind::Bloom, h >> 5);
         if (roll < 385u) return PickVariant(Kind::Flower, h >> 7);
         if (roll < 400u) return PickVariant(Kind::Bush, h >> 11);
         return kNoModel;
@@ -134,7 +134,7 @@ Model PickTreeModel(int cellX, int cellZ, float height,
         // walk through and to keep the geometry budget sane.
         if (roll < 60u) return kNoModel;              // clearings
         if (roll < 85u) return PickVariant(Kind::Stump, h >> 22);
-        if (roll < 390u) return kNoModel;             // canopy gaps
+        if (roll < 480u) return kNoModel;             // canopy gaps
 
         if (pineRegion) {
             // Dense conifer stand; birch is the rare invader here.
