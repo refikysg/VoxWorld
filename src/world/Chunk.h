@@ -99,7 +99,7 @@ private:
     // twice across chunk seams.
 public:
     static constexpr int FOLIAGE_CELL = 16;          // one chunk wide
-    static constexpr uint32_t FOLIAGE_DENSITY = 30;  // % of eligible columns
+    static constexpr uint32_t FOLIAGE_DENSITY = 100; // patch mask owns density
 private:
     std::vector<Foliage::Placement> m_foliage;
     int m_foliageCellX = 0x7FFFFFFF;

@@ -65,6 +65,37 @@ Model PickSurfaceModel(int wx, int wz, float height,
 
     const uint32_t roll = h % 1000u;
 
+    // ---- Patch mask -------------------------------------------------------
+    // Ground cover grows in clumps, not a uniform sprinkling: a low-frequency
+    // noise makes lush patches (dense tufts and flowers) separated by bare
+    // grass.  The uniform per-column gate in SampleFoliage is disabled, so
+    // this is the only density decision for ground cover.
+    const float px = static_cast<float>(wx) * 0.085f;
+    const float pz = static_cast<float>(wz) * 0.075f;
+    const float patch =
+        std::sin(px * 1.7f) * std::cos(pz * 1.3f) +
+        0.45f * std::sin((px + pz) * 2.1f);
+
+    int coverPct;
+    if (patch > 0.42f)       coverPct = 92;   // lush clump
+    else if (patch > 0.10f)  coverPct = 55;
+    else if (patch > -0.30f) coverPct = 14;   // sparse scatter
+    else                     coverPct = 0;    // bare grass
+
+    if (static_cast<uint32_t>(h >> 21) % 100u >= static_cast<uint32_t>(coverPct))
+        return kNoModel;
+
+    // Grass tufts dominate, then blooming grass, then flowers.  Flowers only
+    // appear in the lush clumps; sparse ground is grass and the odd plant.
+    if (patch > 0.42f) {
+        if (roll < 560u) return PickVariant(Kind::Grass, h >> 3);
+        if (roll < 700u) return PickVariant(Kind::Plant, h >> 9);
+        if (roll < 790u) return PickVariant(Kind::Bloom, h >> 5);
+        if (roll < 870u) return PickVariant(Kind::Flower, h >> 7);
+        if (roll < 940u) return PickVariant(Kind::Bush, h >> 11);
+        return PickVariant(Kind::Rock, h >> 13);
+    }
+
     // Grass tufts dominate (~34%), then blooming grass, then flowers.  In a
     // forest the ground is mostly tall grass and ferns.
     const float fx = static_cast<float>(wx >> 4) * 0.11f;
