@@ -161,6 +161,31 @@ screenshot.
 
 ---
 
+## Assets
+
+Everything needed to build, run and regenerate the art is in this repository —
+there are no external folders or downloads.
+
+| Asset | Location | Loaded at runtime? |
+|---|---|---|
+| MagicaVoxel foliage sources (32 `.vox`) | `assets/foliage/vox/` | No — bake input only |
+| Baked foliage models | `src/world/FoliageAssets.h` | Yes, compiled into the exe |
+| Block textures (9 x 16x16 slices) | `src/render/TextureAtlas.cpp` | Generated at startup |
+| Shaders (HLSL) | `src/render/Shaders.h` | Compiled at startup |
+
+To change a tree, flower or rock, edit the `.vox` file under `assets/`, then
+regenerate the header:
+
+```powershell
+python tools/bake_foliage.py
+```
+
+The baker defaults to `assets/foliage/vox`; pass another directory as the
+first argument to bake a different pack.  It writes
+`src/world/FoliageAssets.h`, which is the only foliage file the game reads.
+
+---
+
 ## Project structure
 
 ```text
@@ -170,9 +195,11 @@ VoxWorld/
 |-- README.md                   # Project documentation
 |-- ARCHITECTURE.md             # Module map, invariants, QA workflow
 |-- .gitignore
+|-- assets/
+|   `-- foliage/vox/            # MagicaVoxel source models (bake input only)
 |-- tools/
 |   |-- WorldProbe.cpp          # Headless terrain probe (console target)
-|   `-- bake_foliage.py         # Regenerates world/FoliageAssets.h from the .vox pack
+|   `-- bake_foliage.py         # Regenerates world/FoliageAssets.h from assets/
 `-- src/
     |-- app/
     |   |-- Main.cpp            # Win32 entry point, raw input, QA modes

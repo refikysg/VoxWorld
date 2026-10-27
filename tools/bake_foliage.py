@@ -1,23 +1,30 @@
 """
 Bakes the MagicaVoxel foliage pack into a compact C++ header.
 
-Source: C:\\Users\\YASAROGLU\\Desktop\\Foliage\\vox\\**.vox  (MagicaVoxel format)
+Source: assets/foliage/vox/**.vox  (MagicaVoxel format)
 Output: src/world/FoliageAssets.h  (no external files needed at runtime)
+
+The source pack lives in the repository, so the header can be regenerated from
+a clean checkout.  Pass a directory as the first argument to bake a different
+pack.
 
 Each model becomes:
   - a size (x, y, z) in source voxels
   - a packed RGBA palette of only the colours it uses
   - a flat run of palette indices, one byte per voxel (0 = empty)
 
-Run:  python tools/bake_foliage.py
+Run:  python tools/bake_foliage.py [source_dir]
 """
 
 import glob
 import os
 import struct
+import sys
 
-SRC = r"C:\Users\YASAROGLU\Desktop\Foliage\vox"
-OUT = os.path.join(os.path.dirname(__file__), "..", "src", "world", "FoliageAssets.h")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_SRC = os.path.join(ROOT, "assets", "foliage", "vox")
+SRC = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SRC
+OUT = os.path.join(ROOT, "src", "world", "FoliageAssets.h")
 
 # Logical model order in the runtime enum.  Keep in sync with FoliageModel in
 # the generated header (it is emitted in this order).
@@ -152,7 +159,9 @@ def main():
 
     infos = []
     for name, rel in MODELS:
-        path = os.path.join(SRC, rel)
+        # The table uses Windows-style separators for readability; accept them
+        # on every platform.
+        path = os.path.join(SRC, rel.replace("\\", os.sep))
         if not os.path.exists(path):
             raise SystemExit("missing source model: " + path)
         (nx, ny, nz), grid, palette, used = read_vox(path)
