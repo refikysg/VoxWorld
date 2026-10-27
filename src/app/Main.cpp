@@ -7,6 +7,7 @@
 
 #include <Windows.h>
 #include <hidusage.h>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -469,6 +470,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     bool  benchReady = false;
     int   benchRendered = 0;
     float benchElapsed = 0.0f;
+    float benchWorstMs = 0.0f;
+    std::array<int, 200> benchHistogram{};
 
     // Main loop
     MSG msg{};
@@ -575,15 +578,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
             if (benchReady) {
                 benchElapsed += dt;
                 ++benchRendered;
+                benchWorstMs = (std::max)(benchWorstMs, dt * 1000.0f);
+                benchHistogram[static_cast<size_t>((std::min)(199, static_cast<int>(dt * 1000.0f)))]++;
                 if (benchRendered >= benchmarkFrames) {
                     float fps = static_cast<float>(benchRendered) /
                                 (std::max)(benchElapsed, 0.0001f);
+                    // p99/worst expose the stutter a mean fps hides: the
+                    // average can look fine while single frames are 40 ms+.
+                    int acc = 0;
+                    int p99 = 0;
+                    for (int ms = 0; ms < 200; ++ms) {
+                        acc += benchHistogram[static_cast<size_t>(ms)];
+                        if (acc >= (benchRendered * 99) / 100) { p99 = ms; break; }
+                    }
                     std::ofstream out("benchmark.txt", std::ios::trunc);
                     out << "fps=" << fps
                         << " frames=" << benchRendered
                         << " chunks=" << worldManager.GetLoadedChunkCount()
                         << " pending=" << worldManager.GetPendingCount()
-                        << " vsync=" << (vsync ? 1 : 0) << "\n";
+                        << " vsync=" << (vsync ? 1 : 0)
+                        << " p99_ms=" << p99
+                        << " worst_ms=" << benchWorstMs << "\n";
                     g_running = false;
                 }
             }

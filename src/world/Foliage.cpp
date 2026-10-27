@@ -117,25 +117,46 @@ Model PickTreeModel(int cellX, int cellZ, float height,
     const bool forest = grove > 0.10f;
     const uint32_t roll = h % 1000u;
 
+    // ---- Species region ---------------------------------------------------
+    // A second, slower noise decides which woodland this is: conifer in the
+    // positive region, birch in the negative, broadleaf in between.  Species
+    // stay together in stands instead of being sprinkled uniformly.
+    const float sx2 = static_cast<float>(cellX) * 0.023f;
+    const float sz2 = static_cast<float>(cellZ) * 0.019f;
+    const float species =
+        std::sin(sx2 * 2.1f) * std::cos(sz2 * 1.7f) +
+        0.45f * std::sin((sx2 + sz2) * 1.3f);
+    const bool pineRegion = species > 0.28f;
+    const bool birchRegion = species < -0.30f;
+
     if (forest) {
         // ~60% tree cells: dense enough to read as woodland, open enough to
         // walk through and to keep the geometry budget sane.
         if (roll < 60u) return kNoModel;              // clearings
         if (roll < 85u) return PickVariant(Kind::Stump, h >> 22);
         if (roll < 390u) return kNoModel;             // canopy gaps
-        if (grove > 0.35f) {
-            // Conifer woodland.
-            if (roll < 560u) return PickVariant(Kind::Pine, h >> 20);
-            if (roll < 700u) return PickVariant(Kind::PineTall, h >> 20);
-            if (roll < 810u) return PickVariant(Kind::PineSpiral, h >> 20);
-            if (roll < 930u) return PickVariant(Kind::TreeLarge, h >> 20);
-            return PickVariant(Kind::TreeXL, h >> 20);
+
+        if (pineRegion) {
+            // Dense conifer stand; birch is the rare invader here.
+            if (roll < 460u) return PickVariant(Kind::Pine, h >> 20);
+            if (roll < 650u) return PickVariant(Kind::PineTall, h >> 20);
+            if (roll < 830u) return PickVariant(Kind::PineSpiral, h >> 20);
+            if (roll < 930u) return PickVariant(Kind::Birch, h >> 20);
+            return PickVariant(Kind::TreeLarge, h >> 20);
         }
-        if (roll < 540u) return PickVariant(Kind::Birch, h >> 20);
-        if (roll < 680u) return PickVariant(Kind::TreeMedium, h >> 20);
-        if (roll < 820u) return PickVariant(Kind::TreeLarge, h >> 20);
-        if (roll < 940u) return PickVariant(Kind::TreeSmall, h >> 20);
-        return PickVariant(Kind::Pine, h >> 20);
+        if (birchRegion) {
+            // Birch grove with a few conifers on the edges.
+            if (roll < 620u) return PickVariant(Kind::Birch, h >> 20);
+            if (roll < 760u) return PickVariant(Kind::TreeMedium, h >> 20);
+            if (roll < 880u) return PickVariant(Kind::Pine, h >> 20);
+            return PickVariant(Kind::TreeSmall, h >> 20);
+        }
+        // Broadleaf wood.
+        if (roll < 550u) return PickVariant(Kind::TreeMedium, h >> 20);
+        if (roll < 750u) return PickVariant(Kind::TreeLarge, h >> 20);
+        if (roll < 810u) return PickVariant(Kind::TreeXL, h >> 20);
+        if (roll < 900u) return PickVariant(Kind::TreeSmall, h >> 20);
+        return PickVariant(Kind::Birch, h >> 20);
     }
 
     // ---- Open meadow ------------------------------------------------------
@@ -144,11 +165,20 @@ Model PickTreeModel(int cellX, int cellZ, float height,
         return ((h >> 20) & 1u) ? PickVariant(Kind::Stump, h >> 22)
                                 : kNoModel;
     }
+    if (pineRegion) {
+        if (roll < 830u) return PickVariant(Kind::TreeSmall, h >> 20);
+        if (roll < 930u) return PickVariant(Kind::Pine, h >> 20);
+        return PickVariant(Kind::TreeMedium, h >> 20);
+    }
+    if (birchRegion) {
+        if (roll < 850u) return PickVariant(Kind::Birch, h >> 20);
+        if (roll < 930u) return PickVariant(Kind::TreeSmall, h >> 20);
+        return PickVariant(Kind::Willow, h >> 20);
+    }
     if (roll < 810u) return PickVariant(Kind::TreeSmall, h >> 20);
-    if (roll < 880u) return PickVariant(Kind::Birch, h >> 20);
+    if (roll < 880u) return PickVariant(Kind::TreeMedium, h >> 20);
     if (roll < 940u) return PickVariant(Kind::Willow, h >> 20);
-    if (roll < 980u) return PickVariant(Kind::TreeMedium, h >> 20);
-    return PickVariant(Kind::Pine, h >> 20);
+    return PickVariant(Kind::TreeLarge, h >> 20);
 }
 
 float VoxelScale(Model model, Detail detail) {
@@ -164,15 +194,15 @@ float VoxelScale(Model model, Detail detail) {
     auto target = [&](float h) { return h / srcY; };
 
     switch (m.kind) {
-        case Kind::TreeSmall:  return target(7.0f);
-        case Kind::TreeMedium: return target(11.0f);
-        case Kind::TreeLarge:  return target(14.5f);
-        case Kind::TreeXL:     return target(18.0f);
-        case Kind::Pine:       return target(12.0f);
-        case Kind::PineTall:   return target(18.5f);
-        case Kind::PineSpiral: return target(14.0f);
-        case Kind::Birch:      return target(13.0f);
-        case Kind::Willow:     return target(8.0f);
+        case Kind::TreeSmall:  return target(6.0f);
+        case Kind::TreeMedium: return target(9.0f);
+        case Kind::TreeLarge:  return target(12.0f);
+        case Kind::TreeXL:     return target(15.0f);
+        case Kind::Pine:       return target(10.0f);
+        case Kind::PineTall:   return target(15.0f);
+        case Kind::PineSpiral: return target(12.0f);
+        case Kind::Birch:      return target(11.0f);
+        case Kind::Willow:     return target(7.0f);
         case Kind::Stump:      return 0.22f;
         case Kind::Bush:       return 0.20f;
         case Kind::Flower:     return 0.15f;

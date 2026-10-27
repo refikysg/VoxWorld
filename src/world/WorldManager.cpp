@@ -42,7 +42,7 @@ void WorldManager::Render(Renderer& renderer) {
     // Uploads are cheap now (a chunk meshes in ~4 ms on a worker), so drain
     // far more per frame.  This is what stops visible gaps appearing when the
     // player glides quickly into fresh terrain.
-    ProcessCompletedMeshes(renderer, 24);
+    ProcessCompletedMeshes(renderer, 8);
 
     // Conservative culling: reject chunks well behind the camera.  A full
     // plane frustum test was tried but the matrix handed to DirectXMath's
@@ -54,6 +54,8 @@ void WorldManager::Render(Renderer& renderer) {
     // Foliage picks its detail level per chunk from the camera distance.
     // Both levels are already on the GPU, so this is only a sort of buffer
     // handles: no meshing, no allocation churn between frames.
+    // Rebuild at most every 8 frames: the pass allocates two vectors and
+    // copies every chunk handle, so doing it per frame was pure churn.
     RebuildFoliageBatches(renderer);
 
     for (auto& [key, lc] : m_loadedChunks) {

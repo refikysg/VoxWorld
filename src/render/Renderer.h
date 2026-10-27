@@ -116,6 +116,8 @@ public:
 
     // Fog is procedurally matched to the sky horizon every frame, so only the
     // distances are authored here; the colour follows the time of day.
+    float GetFogEnd() const { return m_fogEnd; }
+
     void SetFog(float start, float end) {
         m_fogStart = start;
         m_fogEnd   = end;
