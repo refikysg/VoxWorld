@@ -209,11 +209,10 @@ first argument to bake a different pack.  It writes
 `src/world/FoliageAssets.h`, which is the only foliage file the game reads.
 
 The foliage models come from the **Voxel Foliage Asset Pack** by
-[Mango Voxel](https://mangovoxel.itch.io) and are used under that pack's terms,
-except `tree_stump.vox`, whose origin is unverified.  The per-file inventory in
-[assets/README.md](assets/README.md) records exactly which model came from
-where; [THIRD_PARTY.md](THIRD_PARTY.md) lists every third-party asset and
-library with its source and licence.
+[Mango Voxel](https://mangovoxel.itch.io) and are used under that pack's terms.
+The per-file inventory in [assets/README.md](assets/README.md) lists every
+model and its pack category; [THIRD_PARTY.md](THIRD_PARTY.md) lists every
+third-party asset and library with its source and licence.
 
 ---
 
@@ -306,8 +305,7 @@ The current `0.1.0` / 2026-10-27 values are placeholders for the first cut.
 
 The source code is licensed under the [MIT License](LICENSE).
 
-Third-party content keeps its own terms: the foliage models are mostly from
-the **Voxel Foliage Asset Pack** by [Mango Voxel](https://mangovoxel.itch.io)
-(see the inventory for the one unverified file), and FastNoiseLite is MIT by
-Jordan Peck (Auburn).  See [THIRD_PARTY.md](THIRD_PARTY.md) for the complete
-list.
+Third-party content keeps its own terms: the foliage models are from the
+**Voxel Foliage Asset Pack** by [Mango Voxel](https://mangovoxel.itch.io), and
+FastNoiseLite is MIT by Jordan Peck (Auburn).  See
+[THIRD_PARTY.md](THIRD_PARTY.md) for the complete list.

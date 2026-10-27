@@ -9,13 +9,11 @@ here.  See each entry for its source and terms.
 
 - **Author:** [Mango Voxel](https://mangovoxel.itch.io)
 - **Source:** <https://mangovoxel.itch.io/voxelfoliage>
-- **Used for:** the models under `assets/foliage/vox/` that match the pack's
-  advertised contents — 4 bushes, 4 corn stages, 4 flowers, 5 grasses,
-  6 plants, 4 rocks and 4 tree sizes (31 files), baked into
-  `src/world/FoliageAssets.h` and compiled into the game.
-- **Not covered:** `Trees/tree_stump.vox` is not listed on the pack page and
-  its origin is **unverified**; see the per-file inventory in
-  `assets/README.md`.
+- **Used for:** all 32 models under `assets/foliage/vox/` — 4 bushes, 4 corn
+  stages, 4 flowers, 5 grasses, 6 plants, 4 rocks, 4 tree sizes and the tree
+  stump that ships with the download.  They are baked into
+  `src/world/FoliageAssets.h` and compiled into the game; the per-file
+  inventory is in `assets/README.md`.
 - **Terms:** the pack is offered as a free / "name your own price" download.
   The pack page is the authoritative source for its usage terms; check it
   before redistributing the models or a build that contains them.

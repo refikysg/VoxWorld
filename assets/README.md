@@ -8,15 +8,15 @@ They are checked in so the header can be regenerated from any checkout.
 
 ## Source and inventory
 
-Most models come from the **Voxel Foliage Asset Pack** by
+All models come from the **Voxel Foliage Asset Pack** by
 [Mango Voxel](https://mangovoxel.itch.io) —
 <https://mangovoxel.itch.io/voxelfoliage>.  See
 [THIRD_PARTY.md](../THIRD_PARTY.md) for the project-level list and terms.
 
-The mapping below was checked against the contents advertised on the pack page
-(4 bushes, 4 corn stages, 4 flowers, 5 grasses, 6 plants, 4 rocks, 4 tree
-sizes).  The pack archive itself was not compared file-by-file, so this is a
-name/count match rather than a hash match.
+Every file here is byte-identical to the pack's `vox/` folder.  The pack page
+advertises 31 models (4 bushes, 4 corn stages, 4 flowers, 5 grasses, 6 plants,
+4 rocks, 4 tree sizes); the download also contains a tree stump, so the
+repository has 32.
 
 | File | Pack category | Source |
 |---|---|---|
@@ -27,10 +27,7 @@ name/count match rather than a hash match.
 | `Plants/rose.vox`, `mushroom.vox`, `bloom_orange.vox`, `bloom_white.vox`, `droopy_purple.vox`, `droopy_yellow.vox` | 6 unique plants | Voxel Foliage Asset Pack |
 | `Rocks/rock_1.vox` … `rock_4.vox` | 4 unique rocks | Voxel Foliage Asset Pack |
 | `Trees/tree_small.vox`, `tree_medium.vox`, `tree_large.vox`, `tree_XL.vox` | 4 tree sizes | Voxel Foliage Asset Pack |
-| `Trees/tree_stump.vox` | not listed on the pack page | **unverified — source unknown** |
-
-`tree_stump.vox` is the only model that does not correspond to an advertised
-pack item.  Confirm its origin before redistributing, or replace it.
+| `Trees/tree_stump.vox` | extra shipped with the download, not listed on the page | Voxel Foliage Asset Pack |
 
 ## Layout
 
