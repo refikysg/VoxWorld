@@ -292,6 +292,12 @@ cutting a release, bump `VERSION`, add a dated entry to
 [CHANGELOG.md](CHANGELOG.md) and update the line at the top of this README.
 The current `0.1.0` / 2026-10-27 values are placeholders for the first cut.
 
+## Branches
+
+- **`main`** — current engine; this is the only maintained branch.
+- **`legacy`** — frozen snapshot of the pre-refactor engine (rivers, caves,
+  dungeons and water still present).  Kept for reference only.
+
 ---
 
 ## License
