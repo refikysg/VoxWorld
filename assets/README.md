@@ -6,12 +6,31 @@ nothing from this folder.
 
 They are checked in so the header can be regenerated from any checkout.
 
-## Source
+## Source and inventory
 
-The models come from the **Voxel Foliage Asset Pack** by
+Most models come from the **Voxel Foliage Asset Pack** by
 [Mango Voxel](https://mangovoxel.itch.io) —
-<https://mangovoxel.itch.io/voxelfoliage>.  See [THIRD_PARTY.md](../THIRD_PARTY.md)
-for the full list of third-party assets and their terms.
+<https://mangovoxel.itch.io/voxelfoliage>.  See
+[THIRD_PARTY.md](../THIRD_PARTY.md) for the project-level list and terms.
+
+The mapping below was checked against the contents advertised on the pack page
+(4 bushes, 4 corn stages, 4 flowers, 5 grasses, 6 plants, 4 rocks, 4 tree
+sizes).  The pack archive itself was not compared file-by-file, so this is a
+name/count match rather than a hash match.
+
+| File | Pack category | Source |
+|---|---|---|
+| `Bushes/bush_1.vox` … `bush_4.vox` | 4 bush sizes | Voxel Foliage Asset Pack |
+| `Corn/corn_full.vox`, `corn_medium.vox`, `corn_small.vox`, `corn_sprout.vox` | 4 corn stages | Voxel Foliage Asset Pack |
+| `Flowers/flower_red.vox`, `flower_blue.vox`, `flower_yellow.vox`, `flower_purple.vox` | 4 flower colours | Voxel Foliage Asset Pack |
+| `Grass/grass_short.vox`, `grass_tall.vox`, `blooming_blue.vox`, `blooming_yellow.vox`, `blooming_yellow_and_blue.vox` | 5 grass types | Voxel Foliage Asset Pack |
+| `Plants/rose.vox`, `mushroom.vox`, `bloom_orange.vox`, `bloom_white.vox`, `droopy_purple.vox`, `droopy_yellow.vox` | 6 unique plants | Voxel Foliage Asset Pack |
+| `Rocks/rock_1.vox` … `rock_4.vox` | 4 unique rocks | Voxel Foliage Asset Pack |
+| `Trees/tree_small.vox`, `tree_medium.vox`, `tree_large.vox`, `tree_XL.vox` | 4 tree sizes | Voxel Foliage Asset Pack |
+| `Trees/tree_stump.vox` | not listed on the pack page | **unverified — source unknown** |
+
+`tree_stump.vox` is the only model that does not correspond to an advertised
+pack item.  Confirm its origin before redistributing, or replace it.
 
 ## Layout
 
