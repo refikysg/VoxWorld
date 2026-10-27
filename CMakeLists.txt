@@ -7,16 +7,36 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Win32 subsystem
 set(CMAKE_WIN32_EXECUTABLE ON)
 
-add_executable(VoxWorld WIN32
-    src/Main.cpp
-    src/Renderer.cpp
-    src/Camera.cpp
-    src/Chunk.cpp
-    src/Foliage.cpp
-    src/WorldManager.cpp
+# Source layout
+#   app/          entry point, camera
+#   render/       Direct3D 11 renderer, shaders, texture atlas
+#   world/        terrain generation, chunks, meshing, foliage
+#   core/         small shared utilities (thread pool)
+#   third_party/  vendored single-header libraries
+#
+# Every directory is on the include path, so headers are included by bare name
+# ("Chunk.h") regardless of which folder the including file lives in.
+set(VOX_SOURCES
+    src/app/Main.cpp
+    src/app/Camera.cpp
+    src/render/Renderer.cpp
+    src/render/TextureAtlas.cpp
+    src/world/Chunk.cpp
+    src/world/ChunkMesh.cpp
+    src/world/Foliage.cpp
+    src/world/WorldManager.cpp
 )
 
-target_include_directories(VoxWorld PRIVATE src)
+add_executable(VoxWorld WIN32 ${VOX_SOURCES})
+
+target_include_directories(VoxWorld PRIVATE
+    src
+    src/app
+    src/core
+    src/render
+    src/world
+    src/third_party
+)
 
 # Link DirectX and Win32 libraries
 target_link_libraries(VoxWorld PRIVATE
