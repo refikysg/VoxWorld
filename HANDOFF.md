@@ -10,8 +10,8 @@ on this date; `main` is clean and pushed.
 | Item | Value |
 |---|---|
 | Remote | `https://github.com/refikysg/VoxWorld.git` (private) |
-| Working branch | `main` @ `0a90d28` |
-| Tag | `v0.1.0` @ `d33e99b` (two doc commits behind `main`) |
+| Working branch | `main` (this handoff file is the latest commit) |
+| Tag | `v0.1.0` @ `d33e99b` (a few doc commits behind `main`; code unchanged since) |
 | Frozen old version | `legacy` @ `7e39cb8` — the pre-refactor engine with rivers, caves, dungeons and water |
 | Deleted | `refactor/cleanup` (local and remote) |
 
