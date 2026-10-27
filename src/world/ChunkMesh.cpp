@@ -5,7 +5,6 @@
 // emission rules, while Chunk.cpp owns terrain and prop placement.
 #include "Chunk.h"
 #include <cmath>
-#include <cstdio>
 
 using namespace DirectX;
 
@@ -50,17 +49,9 @@ static float BlockTexId(BlockType type, int face) {
         case BlockType::Dirt:         return 3.0f;
         case BlockType::Stone:        return 4.0f;
         case BlockType::DeepStone:    return 5.0f;
-        case BlockType::Sand:         return 6.0f;
         case BlockType::Gravel:       return 7.0f;
         case BlockType::Snow:         return 8.0f;
-        case BlockType::Wood:         return 13.0f;
-        case BlockType::Leaves:       return 14.0f;
-        case BlockType::AutumnLeaves: return 14.0f;
-        case BlockType::PineLeaves:   return 15.0f;
-        case BlockType::Flower:       return 18.0f;
-        case BlockType::GrassTuft:    return 19.0f;
-        case BlockType::WaterSolid:   return 0.0f; // flat slice: pure block colour
-        default:                      return 0.0f; // flat white / emissive
+        default:                      return 0.0f; // flat white
     }
 }
 
@@ -127,30 +118,11 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     float worldXBase = static_cast<float>(m_chunkX * CHUNK_SIZE_X);
     float worldZBase = static_cast<float>(m_chunkZ * CHUNK_SIZE_Z);
 
-    // Cube World water is a grid of solid water *blocks*: flat tops plus a
-    // visible vertical side wherever the surface steps down to a lower
-    // column.  The old code warped every corner to a continuous surface
-    // height, producing a smooth sheet and needing a bespoke side-wall
-    // suppression pass.  Water now meshes like any other block.
-
-    // ---- Neighbour planes ------------------------------------------------
-    // Meshing needs the blocks just outside this chunk's six faces, and the
-    // every-second-voxel AO probes one cell further out still.  The old
-    // per-voxel lookup rebuilt the entire column profile (terrain, cave and
-    // dungeon evaluation) for every probe, which dominated mesh build time.
-    // These planes are filled in column order, so each column profile is
-    // evaluated once and every face plus its AO corners become table reads.
-    // Plane (cx,cz) covers the chunk-local column (cx,cz) for all y, so the
-    // mesh can query any cell in [-1, 17] on both axes without special cases.
     // The generator memoises complete terrain samples, so the neighbour and
-    // AO probes below reuse the river evaluation of the most recently sampled
+    // AO probes below reuse the noise evaluation of the most recently sampled
     // columns instead of recomputing it for every voxel.
     auto sampleBlock = [&](int x, int y, int z) -> BlockType {
         return GetNeighborBlock(x, y, z, worldNoise);
-    };
-
-    auto occludes = [](BlockType b) {
-        return b != BlockType::Air && b != BlockType::Water && !IsDecoration(b);
     };
 
     for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
@@ -167,21 +139,12 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 // The top block of a column takes the continuously blended
                 // surface colour.  Block types still change at a threshold,
                 // but the colour drifts across it, which is what removes the
-                // hard grass/stone and grass/sand seams.
+                // hard grass/stone and grass/snow seams.
                 const int colIdx = z * CHUNK_SIZE_X + x;
                 if (y >= m_heightMap[colIdx] - 1 &&
-                    (block == BlockType::Grass || block == BlockType::Sand ||
-                     block == BlockType::Gravel || block == BlockType::Stone ||
-                     block == BlockType::Snow)) {
+                    (block == BlockType::Grass || block == BlockType::Gravel ||
+                     block == BlockType::Stone || block == BlockType::Snow)) {
                     baseColor = m_surfaceColor[colIdx];
-                }
-                float material  = GetBlockMaterial(block);
-
-                // Flower and GrassTuft blocks are legacy: ground cover is now
-                // real MagicaVoxel geometry (see Chunk::BuildFoliageMesh), so
-                // these billboard quads are only a fallback for old data.
-                if (block == BlockType::Flower || block == BlockType::GrassTuft) {
-                    continue;
                 }
 
                 // Check each of 6 faces
@@ -191,26 +154,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     int nz = z + FACE_DIR[face][2];
 
                     BlockType neighbor = sampleBlock(nx, ny, nz);
-                    if (block == BlockType::Water) {
-                        // Cube World water: a flat top plus a side wherever it
-                        // meets air.  Sides only appear above a lower column
-                        // (a step) or at the shore, so a level river stays a
-                        // clean single surface and a stepped one reads as
-                        // stacked blocks.
-                        if (face == 2) {          // top
-                            if (neighbor != BlockType::Air) continue;
-                        } else if (face == 3) {   // bottom
-                            continue;
-                        } else {                  // sides
-                            if (neighbor != BlockType::Air) continue;
-                            // If water also sits directly above this cell,
-                            // its side is interior and would only add seams.
-                            if (sampleBlock(x, y + 1, z) == BlockType::Water)
-                                continue;
-                        }
-                    } else if (!ShouldEmitFace(block, neighbor)) {
-                        continue;
-                    }
+                    if (!ShouldEmitFace(block, neighbor)) continue;
 
                     // Minecraft-style per-face materials: grass blocks show a
                     // muted grassy-dirt side instead of bright green cliffs,
@@ -241,33 +185,28 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     // Compute AO for each of the 4 vertices
                     float aoVal[4];
                     for (int v = 0; v < 4; ++v) {
-                        if (block == BlockType::Water) {
-                            // Water does not receive harsh vertex AO
-                            aoVal[v] = 1.0f;
+                        bool s1 = sampleBlock(x + AO_NEIGHBORS[face][v][0][0],
+                                              y + AO_NEIGHBORS[face][v][0][1],
+                                              z + AO_NEIGHBORS[face][v][0][2]) != BlockType::Air;
+                        bool s2 = sampleBlock(x + AO_NEIGHBORS[face][v][1][0],
+                                              y + AO_NEIGHBORS[face][v][1][1],
+                                              z + AO_NEIGHBORS[face][v][1][2]) != BlockType::Air;
+                        bool cr = sampleBlock(x + AO_NEIGHBORS[face][v][2][0],
+                                              y + AO_NEIGHBORS[face][v][2][1],
+                                              z + AO_NEIGHBORS[face][v][2][2]) != BlockType::Air;
+
+                        int aoLevel;
+                        if (s1 && s2) {
+                            aoLevel = 0;
                         } else {
-                            bool s1 = occludes(sampleBlock(x + AO_NEIGHBORS[face][v][0][0],
-                                                           y + AO_NEIGHBORS[face][v][0][1],
-                                                           z + AO_NEIGHBORS[face][v][0][2]));
-                            bool s2 = occludes(sampleBlock(x + AO_NEIGHBORS[face][v][1][0],
-                                                           y + AO_NEIGHBORS[face][v][1][1],
-                                                           z + AO_NEIGHBORS[face][v][1][2]));
-                            bool cr = occludes(sampleBlock(x + AO_NEIGHBORS[face][v][2][0],
-                                                           y + AO_NEIGHBORS[face][v][2][1],
-                                                           z + AO_NEIGHBORS[face][v][2][2]));
-
-                            int aoLevel;
-                            if (s1 && s2) {
-                                aoLevel = 0;
-                            } else {
-                                aoLevel = 3 - (static_cast<int>(s1) + static_cast<int>(s2) + static_cast<int>(cr));
-                            }
-
-                            // Softer contact shadows.  The old 0.38 floor
-                            // turned every 1-block terrace edge into a black
-                            // fin; voxel worlds need readable shaded sides.
-                            static constexpr float AO_TABLE[4] = { 0.70f, 0.83f, 0.94f, 1.0f };
-                            aoVal[v] = AO_TABLE[aoLevel];
+                            aoLevel = 3 - (static_cast<int>(s1) + static_cast<int>(s2) + static_cast<int>(cr));
                         }
+
+                        // Softer contact shadows.  The old 0.38 floor turned
+                        // every 1-block terrace edge into a black fin; voxel
+                        // worlds need readable shaded sides.
+                        static constexpr float AO_TABLE[4] = { 0.70f, 0.83f, 0.94f, 1.0f };
+                        aoVal[v] = AO_TABLE[aoLevel];
                     }
 
                     // Grass terraces are the dominant ground feature.  Strong
@@ -288,9 +227,8 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         int highestSolidInCol = m_heightMap[checkZ * CHUNK_SIZE_X + checkX];
                         if (ny < highestSolidInCol) {
                             // Under solid blocks: skylight attenuates with depth
-                            // like Minecraft light levels.  The stronger falloff
-                            // makes deep caves genuinely dark, so the new glowing
-                            // crystals and lava pools read as light sources.
+                            // like Minecraft light levels, so caves and
+                            // overhangs read as genuinely darker.
                             int depthUnderCeiling = highestSolidInCol - ny;
                             float clamped = 1.0f - (depthUnderCeiling * 0.18f);
                             faceSkyLight = clamped > 0.03f ? clamped : 0.03f;
@@ -300,8 +238,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     // Add 4 vertices
                     for (int v = 0; v < 4; ++v) {
                         Vertex vert;
-                        // A blocky top surface: every water cube keeps its own
-                        // flat top, so rivers read as stacked voxels.
                         float vertexY = static_cast<float>(y) + FACE_VERTS[face][v][1];
                         vert.position = {
                             worldXBase + x + FACE_VERTS[face][v][0],
@@ -316,7 +252,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                         vert.color    = color;
                         vert.ao       = aoVal[v];
                         vert.skylight = faceSkyLight;
-                        vert.material = material;
+                        vert.material = 0.0f;   // opaque terrain
                         vert.texId    = BlockTexId(block, face);
                         vert.uv       = FaceUV(face, v);
                         mesh.vertices.push_back(vert);
@@ -345,4 +281,3 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
 
     return mesh;
 }
-

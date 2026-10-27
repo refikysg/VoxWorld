@@ -28,8 +28,7 @@ void WorldManager::Update(const Camera& camera) {
     }
 
     // Let the renderer boost the handheld light while underground.
-    float riverFactor = 0.0f;
-    float surfaceHeight = m_worldNoise.GetSurfaceHeight(pos.x, pos.z, riverFactor);
+    float surfaceHeight = m_worldNoise.GetSurfaceHeight(pos.x, pos.z);
     m_renderer.SetUnderground(pos.y < surfaceHeight - 2.0f);
 }
 

@@ -34,7 +34,7 @@ void GetFootprint(Model model, uint8_t yaw, int& outX, int& outZ, int& outY);
 
 // Picks the decoration for a surface column, or Model_Count for none.
 // Deterministic from the world position, so chunks agree at their seams.
-Model PickSurfaceModel(int wx, int wz, float riverFactor, float height,
+Model PickSurfaceModel(int wx, int wz, float height,
                        uint8_t& outYaw, float& outTint);
 
 // Trees stand on their own lattice (one per TR E_CELL blocks), independent of
@@ -42,7 +42,7 @@ Model PickSurfaceModel(int wx, int wz, float riverFactor, float height,
 inline constexpr int TREE_CELL = 12;   // blocks per tree cell
 
 // Picks the tree for a lattice cell, or Model_Count for an open meadow cell.
-Model PickTreeModel(int cellX, int cellZ, float riverFactor, float height,
+Model PickTreeModel(int cellX, int cellZ, float height,
                     uint8_t& outYaw);
 
 // Render detail level.  Ground cover is authored on a 7x7 voxel grid, which

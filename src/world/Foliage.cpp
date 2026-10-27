@@ -48,7 +48,7 @@ inline uint8_t Voxel(const ModelInfo& m, int x, int y, int z) {
 
 } // namespace
 
-Model PickSurfaceModel(int wx, int wz, float riverFactor, float height,
+Model PickSurfaceModel(int wx, int wz, float height,
                        uint8_t& outYaw, float& outTint) {
     // Hash the column so every chunk agrees, then roll a table that mixes
     // grass, flowers, plants and the occasional rock.  Sparse enough to look
@@ -63,8 +63,6 @@ Model PickSurfaceModel(int wx, int wz, float riverFactor, float height,
     outYaw = static_cast<uint8_t>((h >> 8) & 3u);
     outTint = 0.90f + static_cast<float>((h >> 16) & 0xFFu) / 255.0f * 0.20f;
 
-    // Nothing decorates riverbanks or beaches.
-    if (riverFactor > 0.10f) return Model_Count;
     // Very high ground is bare rock.
     if (height > 78.0f) return Model_Count;
 
@@ -107,7 +105,7 @@ Model PickSurfaceModel(int wx, int wz, float riverFactor, float height,
     return Model_Count;
 }
 
-Model PickTreeModel(int cellX, int cellZ, float riverFactor, float height,
+Model PickTreeModel(int cellX, int cellZ, float height,
                     uint8_t& outYaw) {
     // One tree per 12x12 cell, which reads as a forest without burying the
     // landscape.  Stumps and the odd small tree break up the repetition.
@@ -116,9 +114,7 @@ Model PickTreeModel(int cellX, int cellZ, float riverFactor, float height,
     h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
     outYaw = static_cast<uint8_t>((h >> 8) & 3u);
 
-    if (riverFactor > 0.08f) return Model_Count;   // not on banks or beaches
     if (height > 76.0f) return Model_Count;        // bare high ground
-    if (height < 48.0f) return Model_Count;   // shoreline / sea level
 
     const uint32_t roll = h % 1000u;
     if (roll < 120u) return Model_Count;           // ~12% open meadow

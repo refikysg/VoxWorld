@@ -2,7 +2,6 @@
 
 #include "FastNoiseLite.h"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -12,94 +11,28 @@ enum class BlockType : uint8_t {
     Dirt,
     Stone,
     DeepStone,
-    Sand,
     Gravel,
-    Water,
     Snow,
-    Wood,
-    Leaves,
-    PineLeaves,
-    Flower,
-    GrassTuft,
-    AutumnLeaves,
-    // Water that sits ABOVE the global water baseline.  Cube World renders
-    // such river segments as ordinary solid, walkable blocks tinted blue
-    // rather than as a swimmable fluid.
-    WaterSolid
 };
-
-// Small decorative blocks that occupy an otherwise empty voxel but are drawn
-// as inset props.  They must never occlude neighbouring faces or ambient
-// occlusion, otherwise forest floors develop holes.
-inline bool IsDecoration(BlockType type) {
-    return type == BlockType::Flower || type == BlockType::GrassTuft;
-}
-
-// Soft, non-solid plants.  They are visual only and may be walked through.
-inline bool IsPlant(BlockType type) {
-    return type == BlockType::Flower || type == BlockType::GrassTuft;
-}
-
-// Swimmable water: the player swims through it instead of standing on it.
-// Everything else that is not air/plant is solid ground.  WaterSolid is
-// deliberately NOT swimmable - it is the stand-in block used for rivers that
-// run above the global baseline.
-inline bool IsSwimmable(BlockType type) {
-    return type == BlockType::Water;
-}
 
 // ---------------------------------------------------------------------------
 // WorldNoise
 //
-// A single deterministic world sampler.  Every value is a pure function of
-// world position, so chunks can be generated independently on worker threads.
+// A deterministic terrain sampler: every value is a pure function of world
+// position, so chunks can be generated independently on worker threads.
 //
-// The generator layers three different systems:
-//   1. A gently terraced Cube-World style surface with mountains.
-//   2. Rivers whose width, depth, valley shape and water level adapt to the
-//      local slope and relief instead of cutting a constant trench.
-//   3. A deep, multi-level cave system with underground biomes.
+// The landscape is a gently terraced Cube World surface with rolling plains
+// and rounded mountains.  Trees and ground cover are not voxel blocks; they
+// are MagicaVoxel models placed by the chunk generator (see Foliage).
 // ---------------------------------------------------------------------------
 struct WorldNoise {
     FastNoiseLite baseHeightNoise;
     FastNoiseLite mountainNoise;
 
-    // River network: a warped zero-contour gives long, organic river paths.
-    FastNoiseLite riverNoise;
-    FastNoiseLite riverWarp;
-    FastNoiseLite riverWidthNoise;
-
-    static constexpr int   SEA_LEVEL    = 46;
-    // Global water baseline (Cube World's Y_water).  At or below this level a
-    // water column is real, swimmable water; above it the same column is a
-    // solid blue block the player can walk on.
-    static constexpr int   WATER_LEVEL  = SEA_LEVEL;
     static constexpr float BASE_HEIGHT  = 54.0f;
-    // Rivers fade out between these two landscape heights, so the network
-    // stays out of highlands and never has to summit a peak.
-    static constexpr float RIVER_FADE_LOW  = static_cast<float>(WATER_LEVEL) + 10.0f;
-    static constexpr float RIVER_FADE_HIGH = static_cast<float>(WATER_LEVEL) + 26.0f;
-    // Below this remaining strength the river is not generated at all, rather
-    // than shrinking to an invisible sliver.
-    static constexpr float RIVER_MIN_REACH  = 0.03f;
-    // Rivers are switched off for now: their noise channel did not read like
-    // Cube World's rivers.  With this false there is no river carving, no
-    // river water and no wet/sand banks.  Oceans and lakes are unaffected -
-    // they come from terrain sitting below SEA_LEVEL, not from this system.
-    // Flip it to true to restore the intact river code below.
-    static inline bool  ENABLE_RIVERS    = false;
-    // Water is switched off too.  With this false no water block is ever
-    // emitted, so the lakes and seas that used to fill every basin below
-    // SEA_LEVEL disappear and the terrain simply continues.  Beaches that
-    // existed only because of the waterline are dropped as well.
-    static inline bool  ENABLE_WATER     = false;
     static constexpr float TERRACE_STEP = 1.0f;
 
-    int m_seed = 1337;
-
     void Initialize(int seed = 1337) {
-        m_seed = seed;
-
         // 1. Plains / rolling hills, broad and calm for the Cube World feel.
         baseHeightNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
         baseHeightNoise.SetFrequency(0.0030f);
@@ -116,35 +49,12 @@ struct WorldNoise {
         mountainNoise.SetFractalOctaves(3);
         mountainNoise.SetFractalGain(0.40f);
         mountainNoise.SetSeed(seed + 101);
-
-        // 3. Rivers.
-        riverNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        riverNoise.SetFrequency(0.0024f);
-        riverNoise.SetFractalType(FastNoiseLite::FractalType_None);
-        riverNoise.SetSeed(seed + 202);
-
-        riverWarp.SetDomainWarpType(FastNoiseLite::DomainWarpType_OpenSimplex2);
-        riverWarp.SetFrequency(0.0040f);
-        riverWarp.SetDomainWarpAmp(25.0f);
-        riverWarp.SetSeed(seed + 250);
-
-        riverWidthNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        riverWidthNoise.SetFrequency(0.0018f);
-        riverWidthNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-        riverWidthNoise.SetFractalOctaves(2);
-        riverWidthNoise.SetSeed(seed + 280);
-
     }
 
     // -----------------------------------------------------------------------
     // Small math helpers (kept on the type so callers can reuse them).
     // -----------------------------------------------------------------------
     static float Saturate(float v) { return std::clamp(v, 0.0f, 1.0f); }
-    static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
-    static float SmoothStep(float edge0, float edge1, float x) {
-        float t = Saturate((x - edge0) / (edge1 - edge0));
-        return t * t * (3.0f - 2.0f * t);
-    }
     static int FloorDiv(int a, int b) {
         int q = a / b;
         int r = a % b;
@@ -152,35 +62,16 @@ struct WorldNoise {
         return q;
     }
 
-    // Stable integer hashing for dungeon layout / decoration.
-    static uint32_t Hash2(int x, int z, uint32_t seed) {
-        uint32_t h = static_cast<uint32_t>(x) * 0x9E3779B1u;
-        h ^= static_cast<uint32_t>(z) * 0x85EBCA77u;
-        h ^= seed;
-        h ^= h >> 15; h *= 0x2C1B3C6Du;
-        h ^= h >> 12; h *= 0x297A2D39u;
-        h ^= h >> 15;
-        return h;
-    }
-    static uint32_t Hash3(int x, int y, int z, uint32_t seed) {
-        return Hash2(x, z, seed ^ (static_cast<uint32_t>(y) * 0x27D4EB2Fu));
-    }
-
     // -----------------------------------------------------------------------
     // Terrain sampling
     // -----------------------------------------------------------------------
     struct TerrainSample {
-        float height;       // Solid ground height (may be carved by caves)
-        float waterHeight;  // Water surface height (if > height, water exists)
-        float riverFactor;  // 0..1: how wet / sandy this column is
-        float slope;        // Approximate local slope in blocks per block
-        float mountain;     // 0..1: highland factor
-        // True when the water column lies above WATER_LEVEL, i.e. it must be
-        // generated as walkable blue blocks instead of swimmable fluid.
-        bool  solidWater = false;
+        float height;    // Terraced solid ground height, in blocks
+        float slope;     // Approximate local slope, blocks per block
+        float mountain;  // 0..1 highland factor
     };
 
-    // Untouched landscape height (before terracing or river carving).
+    // Untouched landscape height, before terracing.
     float RawHeight(float wx, float wz) const {
         float base = baseHeightNoise.GetNoise(wx, wz);
         float plains = base * 14.0f;
@@ -195,201 +86,29 @@ struct WorldNoise {
         return BASE_HEIGHT + plains + mountain;
     }
 
-    struct RiverField {
-        float r;    // |river noise|: zero on the river centreline
-        float wpx;  // warped noise-space coordinates (for width variation)
-        float wpz;
-    };
-
-    RiverField SampleRiver(float wx, float wz) const {
-        float rwx = wx + 1500.0f;
-        float rwz = wz + 1500.0f;
-        riverWarp.DomainWarp(rwx, rwz);
-        float r = std::abs(riverNoise.GetNoise(rwx, rwz));
-        return { r, rwx, rwz };
-    }
-
     TerrainSample GetTerrainSample(float wx, float wz) const {
-        // Local relief, computed from the smooth (un-terraced) landscape so
-        // the river can respond to the *terrain*, not to artificial steps.
+        // Local relief, computed from the smooth (un-terraced) landscape so a
+        // terrace step never reads as a slope.
         constexpr float EPS = 3.0f;
         float dhx = RawHeight(wx + EPS, wz) - RawHeight(wx - EPS, wz);
         float dhz = RawHeight(wx, wz + EPS) - RawHeight(wx, wz - EPS);
         float slope = std::sqrt(dhx * dhx + dhz * dhz) / (2.0f * EPS);
-        return GetTerrainSampleRaw(wx, wz, RawHeight(wx, wz), slope);
+        return GetTerrainSampleRaw(RawHeight(wx, wz), slope);
     }
 
-    // Core terrain shaping.  Split out so callers that already computed the
-    // raw landscape height and slope (the cached sampler, tree probes) can
-    // skip repeating those noise queries.
-    TerrainSample GetTerrainSampleRaw(float wx, float wz, float raw,
-                                      float slope) const {
-        constexpr float EPS = 3.0f;
-        float steep = Saturate(slope * 7.0f);
+    // Core terrain shaping, split out so callers that already computed the
+    // raw landscape height and slope skip repeating the noise queries.
+    TerrainSample GetTerrainSampleRaw(float raw, float slope) const {
         float mountain = Saturate((raw - (BASE_HEIGHT + 12.0f)) / 38.0f);
 
-        // Terraced Cube World landscape: flat two-block plateaus separated by
-        // crisp risers.  The old smoothstep version was continuous, so every
-        // gentle gradient still produced hundreds of 1-block shards; flat
-        // plateaus are both more readable and much closer to the reference.
-        float stepNorm = raw / TERRACE_STEP;
-        float stepBase = std::floor(stepNorm);
-        float terraced = (stepBase + 0.5f) * TERRACE_STEP;
-
-        // --- River field ----------------------------------------------------
-        // Evaluate the warped river field and its gradient.  The gradient
-        // points toward the nearest bank, so stepping backwards along it
-        // finds the centreline.  Sampling the *centreline* terrain height
-        // gives every cross-section a single, level water surface (instead of
-        // each column inventing its own height, which produced staircase
-        // rivers and floating water walls).
-        RiverField rf  = SampleRiver(wx, wz);
-        RiverField rfX1 = SampleRiver(wx + EPS, wz);
-        RiverField rfX0 = SampleRiver(wx - EPS, wz);
-        RiverField rfZ1 = SampleRiver(wx, wz + EPS);
-        RiverField rfZ0 = SampleRiver(wx, wz - EPS);
-
-        float r = rf.r;
-        float gradX = (rfX1.r - rfX0.r) / (2.0f * EPS);
-        float gradZ = (rfZ1.r - rfZ0.r) / (2.0f * EPS);
-        float gradLen = std::sqrt(gradX * gradX + gradZ * gradZ) + 1e-5f;
-
-        // Width variation: wide, lazy bends.  The old "bay" term nearly
-        // doubled the width in noise pockets, which is what split the surface
-        // into braided blue strips separated by dry sandbars.  A single,
-        // gently modulated channel reads far closer to Cube World.
-        float widthNoise = riverWidthNoise.GetNoise(rf.wpx * 0.8f, rf.wpz * 0.8f);
-        float widthMult = 1.0f + widthNoise * 0.30f;
-
-        // Adaptation to the landscape:
-        //  * flat ground -> broad floodplain and wide river
-        //  * steep ground -> narrow, deep, rocky channel
-        //  * high ground   -> smaller alpine stream
-        float flatness = 1.0f / (1.0f + slope * 8.0f);
-        widthMult *= Lerp(0.60f, 1.20f, flatness);
-        widthMult *= Lerp(1.0f, 0.68f, mountain);
-        widthMult = (std::max)(widthMult, 0.34f);
-
-        // --- Mountain avoidance -------------------------------------------
-        // The river network is an independent noise contour, so without this
-        // it happily ran straight over peaks and had to cut a canyon through
-        // them.  Fade the river out as the surrounding land climbs well above
-        // the water baseline, which makes it follow valleys and low ground
-        // instead of summiting.
-        const float alpine = SmoothStep(RIVER_FADE_LOW, RIVER_FADE_HIGH, raw);
-        // Zero reach disables every downstream river effect: no valley carve,
-        // no raised water level, no riverFactor (so no wet/sand banks).
-        // Deliberately non-const so the compiler does not fold the gate below
-        // into a constant-condition warning.
-        float reach = ENABLE_RIVERS ? (1.0f - alpine) : 0.0f;
-
-        const float waterWidth  = (std::max)(0.054f * widthMult * reach, 1e-4f);
-        const float valleyWidth = (std::max)(waterWidth * (2.45f + flatness * 1.55f),
-                                             1e-4f);
-
-        float centerStep = (std::min)(r / gradLen, 26.0f);
-        float centerX = wx - (gradX / gradLen) * centerStep;
-        float centerZ = wz - (gradZ / gradLen) * centerStep;
-        float centerRaw = RawHeight(centerX, centerZ);
-        float surfaceY = centerRaw - 0.60f;
-        surfaceY = (std::min)(surfaceY, (std::max)(raw, centerRaw) + 1.0f);
-
-        // Above-baseline river sections are solid blocks, so their surface is
-        // a staircase of whole blocks.  Snapping to a 2-block grid makes the
-        // steps rare (real drops) instead of a fin every few columns.
-        if (surfaceY > static_cast<float>(WATER_LEVEL))
-            surfaceY = std::floor(surfaceY * 0.5f) * 2.0f;
-
-        float depth = 2.2f + (widthMult - 1.0f) * 0.65f;
-        depth *= Lerp(1.0f, 0.55f, steep);
-        depth = std::clamp(depth, 1.1f, 4.0f);
-
-        float height = terraced;
-        float waterHeight = static_cast<float>(SEA_LEVEL);
-
-        // Wet / sandy factor, slightly wider than the water itself.  Disabled
-        // with the rivers, so banks return to ordinary grass.
-        float riverFactor = ENABLE_RIVERS
-            ? Saturate(1.0f - SmoothStep(0.55f, 1.55f, r / waterWidth))
-            : 0.0f;
-
-        // A river only exists where the land is low enough to hold one.  The
-        // hard gate (rather than a tiny width) guarantees that a peak is never
-        // given a water column at all.  Wrapped in `if constexpr` so switching
-        // rivers off compiles the whole valley carve out entirely.
-        if (ENABLE_RIVERS) {
-        if (reach > RIVER_MIN_REACH && r < valleyWidth) {
-            // The whole valley shares the river's water level; the inner
-            // channel is forced below it.  This prevents dry bars from
-            // splitting the surface into disconnected blue strips.
-            waterHeight = (std::max)(waterHeight, surfaceY);
-            const float waterT = r / waterWidth;
-            float valleyTarget;
-
-            if (waterT < 1.0f) {
-                // U-shaped bed; shallow at the shore, deep in the middle.
-                float bedT = 1.0f - std::pow(waterT, 1.7f);
-                valleyTarget = surfaceY - depth * bedT;
-                waterHeight = (std::max)(waterHeight, surfaceY);
-            } else {
-                // Bank smoothly rises from the waterline to the surrounding
-                // relief instead of forming a constant-height trench.
-                const float ratio = waterWidth / valleyWidth;
-                float bankT = (r / valleyWidth - ratio) / (std::max)(1.0f - ratio, 1e-4f);
-                bankT = SmoothStep(0.0f, 1.0f, bankT);
-                valleyTarget = Lerp(surfaceY, raw, bankT);
-            }
-
-            float valleyT = r / valleyWidth;
-            float inside = 1.0f - SmoothStep(0.82f, 1.0f, valleyT);
-            height = Lerp(terraced, valleyTarget, inside);
-        }
-        }
-
-        // Final snap: every column ends on a terrace, including the smooth
-        // river banks.  Without this, the blend between plateau and bank
-        // generated hundreds of isolated 1-block risers (dark grass shards).
-
-        // Shallow shore shelf.  Banks used to end in a vertical wall exactly
-        // one block above the waterline, producing grey "canal walls" and
-        // white sand ribs.  Keeping the two-block rim one voxel submerged
-        // makes the water meet the beach naturally instead.
-        // Shore shelf / waterline snapping.  These are all river features and
-        // MUST be skipped when rivers are off: `waterWidth` collapses to a
-        // tiny epsilon, so `r < waterWidth` still fires exactly on the river
-        // noise zero-contour and slammed those columns down to the shelf
-        // height, leaving 1-block-wide pits 8-14 blocks deep in flat ground.
-        if (ENABLE_RIVERS) {
-            const float shelfY = std::floor(waterHeight) - 1.0f;
-            if (r < waterWidth * 2.50f && height > shelfY)
-                height = shelfY;
-
-            // Never leave a one-voxel island exactly at the waterline inside
-            // the valley: those showed up as green/sand bars splitting the
-            // river.
-            if (r < valleyWidth && height >= shelfY + 1.0f &&
-                height <= waterHeight + 0.001f)
-                height = shelfY;
-        }
-
+        // Terraced Cube World landscape: flat one-block plateaus separated by
+        // crisp risers.  The plateaus are both more readable than a continuous
+        // surface and much closer to the reference.
+        float stepBase = std::floor(raw / TERRACE_STEP);
+        float height = (stepBase + 0.5f) * TERRACE_STEP;
         height = std::floor((height + 0.001f) / TERRACE_STEP) * TERRACE_STEP;
-        if (ENABLE_RIVERS && r < waterWidth && height >= waterHeight)
-            height = waterHeight - 1.0f;
 
-        // Water is a block grid, so every column snaps its surface to the same
-        // whole-block level.  A fractional level made neighbouring columns one
-        // voxel apart in height, which showed up as ragged single-block teeth
-        // along the waterline instead of clean Cube World blocks.
-        if (ENABLE_RIVERS && r < valleyWidth)
-            waterHeight = std::floor(waterHeight) + 1.0f;
-
-        // Global water baseline.  Anything at or below it is real water;
-        // anything above it is rendered as a solid, walkable blue block, which
-        // is how Cube World lets rivers climb terraces without becoming
-        // un-crossable fluid ribbons.
-        const bool solidWater = waterHeight > static_cast<float>(WATER_LEVEL) + 0.001f;
-
-        return { height, waterHeight, riverFactor, slope, mountain, solidWater };
+        return { height, slope, mountain };
     }
 
     struct ColumnContext {
@@ -413,7 +132,7 @@ struct WorldNoise {
 
     // Exact memo of the last K complete terrain samples.  Chunk meshing keeps
     // asking for the same columns (neighbour ring and AO corners), so
-    // repeating the river evaluation is a large part of building a mesh.
+    // repeating the noise evaluation is a large part of building a mesh.
     static constexpr int TERRAIN_CACHE = 32;
     struct TerrainCacheEntry {
         int   x = 0x7FFFFFFF;
@@ -436,75 +155,41 @@ struct WorldNoise {
         return s;
     }
 
-    // Fills one full column (y = 0..255) with a single ColumnContext.  The
-    // chunk mesher uses this for the one-block ring around a chunk, so each
-    // column profile there is evaluated once instead of once per voxel.
-    // `stride` is the distance between consecutive y values in `out`.
-    void FillColumn(int wx, int wz, BlockType* out, int stride) const {
-        ColumnContext ctx = GetColumnContextAt(wx, wz);
-        for (int y = 0; y < 256; ++y)
-            out[y * stride] = GetBlockType(wx, y, wz, ctx);
-    }
-
     // -----------------------------------------------------------------------
     // Final block resolution
     // -----------------------------------------------------------------------
-    BlockType GetBlockType(int wx, int wy, int wz, const ColumnContext& ctx) const {
+    BlockType GetBlockType(int, int wy, int, const ColumnContext& ctx) const {
         if (wy <= 0) return BlockType::Stone;   // bedrock
         if (wy >= 256) return BlockType::Air;
 
         const TerrainSample& ts = ctx.terrain;
         int maxY = static_cast<int>(std::clamp(ts.height, 1.0f, 255.0f));
-        // Kept for the water pass below; unused when ENABLE_WATER is false.
-        [[maybe_unused]] int maxWaterY =
-            static_cast<int>(std::clamp(ts.waterHeight, 0.0f, 255.0f));
+        if (wy <= maxY) return SurfaceBlock(wy, ts);
 
-        if (wy <= maxY) {
-            return SurfaceBlock(wx, wy, wz, ts);
-        }
-
-        if (ENABLE_WATER) {
-        if (wy <= maxWaterY) {
-            // Above the global baseline the column is a walkable blue block,
-            // not swimmable fluid.
-            return ts.solidWater ? BlockType::WaterSolid : BlockType::Water;
-        }
-        }
-
-        // Trees are no longer voxel blocks either: they come from the
-        // MagicaVoxel pack (see Foliage::Model_tree_*).
-
-        // Ground cover is no longer voxel blocks: grass, flowers and plants
-        // are real MagicaVoxel models placed by Chunk::GenerateTerrain (see
-        // Foliage::PickSurfaceModel), so nothing is emitted above the
-        // surface here.
+        // Trees and ground cover are MagicaVoxel models, so nothing is
+        // emitted above the terrain surface here.
         return BlockType::Air;
     }
 
-    BlockType SurfaceBlock(int, int wy, int, const TerrainSample& ts) const {
+    BlockType SurfaceBlock(int wy, const TerrainSample& ts) const {
         int maxY = static_cast<int>(std::clamp(ts.height, 1.0f, 255.0f));
         bool snow = ts.height >= 82.0f;
-        bool wet = ENABLE_WATER &&
-                   (ts.riverFactor > 0.10f || ts.height <= SEA_LEVEL + 1.5f);
         bool steep = ts.slope > 0.85f;
         int soil = steep ? 1 : 3;
 
         if (wy == maxY) {
             if (snow) return BlockType::Snow;
             if (ts.height < 30.0f) return BlockType::Gravel;
-            if (wet) return steep ? BlockType::Gravel : BlockType::Sand;
             if (steep || ts.height > 76.0f) return BlockType::Stone;
             return BlockType::Grass;
         }
 
         if (wy >= maxY - soil) {
             if (snow) return BlockType::Stone;
-            if (wet) return steep ? BlockType::Gravel : BlockType::Sand;
             if (steep) return BlockType::Stone;
             return BlockType::Dirt;
         }
 
-        if (ts.riverFactor > 0.55f && wy > maxY - 6) return BlockType::Gravel;
         if (wy < 26) return BlockType::DeepStone;
         return BlockType::Stone;
     }
@@ -516,15 +201,7 @@ struct WorldNoise {
 
     // Terrain height at a world column, used by the renderer to decide whether
     // the player is underground.
-    float GetSurfaceHeight(float wx, float wz, float& outRiverFactor) const {
-        TerrainSample sample = GetTerrainSample(wx, wz);
-        outRiverFactor = sample.riverFactor;
-        return sample.height;
-    }
-
-    float GetTerrainHeight(float wx, float wz, float& outRiverFactor) const {
-        TerrainSample sample = GetTerrainSample(wx, wz);
-        outRiverFactor = sample.riverFactor;
-        return sample.height;
+    float GetSurfaceHeight(float wx, float wz) const {
+        return GetTerrainSample(wx, wz).height;
     }
 };
