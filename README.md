@@ -144,15 +144,22 @@ stream in.
 
 ---
 
-## World probe and checks
+## World probe and checks (optional)
 
-`WorldProbe` is a headless console tool that samples the same deterministic
-generator as the game:
+The QA tools are **opt-in** and excluded from the normal build.  They compile
+into `build/qa/<config>/`, never next to the game, so `build/Release/` contains
+only `VoxWorld.exe`.
 
 ```powershell
-cmake --build build --config Release --target WorldProbe
-.\build\Release\WorldProbe.exe 0 40          # column summary at x=0, z=40
-.\build\Release\WorldProbe.exe 0 62 40       # one block plus the column
+cmake -S . -B build -DVOX_BUILD_QA_TOOLS=ON
+cmake --build build --config Release --target WorldProbe ChunkCheck
+```
+
+`WorldProbe` samples the same deterministic generator as the game:
+
+```powershell
+.\build\qa\Release\WorldProbe.exe 0 40        # column summary at x=0, z=40
+.\build\qa\Release\WorldProbe.exe 0 62 40     # one block plus the column
 ```
 
 It prints the terraced height, slope, highland factor and the top blocks of a
@@ -164,13 +171,15 @@ generates and meshes a block of chunks on N threads, then compares every stored
 block against the generator's own answer:
 
 ```powershell
-cmake --build build --config Release --target ChunkCheck
-.\build\Release\ChunkCheck.exe 8
+.\build\qa\Release\ChunkCheck.exe 8
 ```
 
 It must report `mismatched_blocks=0`.  A mismatch means the mesher can cull a
 face against a block that is not really there, which shows up in game as a
 one-block hole in a terrain wall.
+
+Turn the option back off (or delete `build/`) before shipping; the tools are
+development-only.
 
 ---
 

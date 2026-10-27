@@ -115,11 +115,14 @@ Shader/device check (no window, no screenshots):
 .\build\Release\VoxWorld.exe --headless --smoketest
 ```
 
-Generator/mesher contract check (multi-threaded, must report 0 mismatches):
+Generator/mesher contract check (multi-threaded, must report 0 mismatches).
+QA tools are opt-in and build into `build/qa/<config>/`, so the default build
+and `build/Release/` stay free of development binaries:
 
 ```powershell
+cmake -S . -B build -DVOX_BUILD_QA_TOOLS=ON
 cmake --build build --config Release --target ChunkCheck
-.\build\Release\ChunkCheck.exe 8
+.\build\qa\Release\ChunkCheck.exe 8
 ```
 
 Deterministic view (waits for chunks, writes a BMP):

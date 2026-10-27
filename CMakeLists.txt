@@ -4,6 +4,13 @@ project(VoxWorld LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Headless QA tools are opt-in and excluded from the default build.  They are
+# development-only, so a normal build stays fast and build/Release contains
+# nothing but the game.  Enable with:
+#   cmake -S . -B build -DVOX_BUILD_QA_TOOLS=ON
+#   cmake --build build --config Release --target ChunkCheck
+option(VOX_BUILD_QA_TOOLS "Build the headless QA tools (WorldProbe, ChunkCheck)" OFF)
+
 # Source layout
 #   app/          entry point, camera
 #   render/       Direct3D 11 renderer, shaders, texture atlas
@@ -45,31 +52,44 @@ target_link_libraries(VoxWorld PRIVATE
     dxguid
 )
 
-# ---- Headless world probe (console) ----------------------------------------
-add_executable(WorldProbe
-    tools/WorldProbe.cpp
-    src/world/TerrainGenerator.cpp
-)
-target_include_directories(WorldProbe PRIVATE ${VOX_INCLUDE_DIRS})
+set(VOX_TARGETS VoxWorld)
 
-# ---- Concurrency / determinism check (console) -----------------------------
-add_executable(ChunkCheck
-    tools/ChunkCheck.cpp
-    src/world/BlockPalette.cpp
-    src/world/Chunk.cpp
-    src/world/ChunkMesh.cpp
-    src/world/Foliage.cpp
-    src/world/TerrainGenerator.cpp
-)
-target_include_directories(ChunkCheck PRIVATE ${VOX_INCLUDE_DIRS})
+if (VOX_BUILD_QA_TOOLS)
+    # QA binaries go to build/qa/<config>, never next to the game.
+    set(VOX_QA_OUTPUT_DIR "${CMAKE_BINARY_DIR}/qa/$<CONFIG>")
+
+    # ---- Headless world probe (console) -----------------------------------
+    add_executable(WorldProbe EXCLUDE_FROM_ALL
+        tools/WorldProbe.cpp
+        src/world/TerrainGenerator.cpp
+    )
+    target_include_directories(WorldProbe PRIVATE ${VOX_INCLUDE_DIRS})
+    set_target_properties(WorldProbe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${VOX_QA_OUTPUT_DIR}")
+
+    # ---- Concurrency / determinism check (console) ------------------------
+    add_executable(ChunkCheck EXCLUDE_FROM_ALL
+        tools/ChunkCheck.cpp
+        src/world/BlockPalette.cpp
+        src/world/Chunk.cpp
+        src/world/ChunkMesh.cpp
+        src/world/Foliage.cpp
+        src/world/TerrainGenerator.cpp
+    )
+    target_include_directories(ChunkCheck PRIVATE ${VOX_INCLUDE_DIRS})
+    set_target_properties(ChunkCheck PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${VOX_QA_OUTPUT_DIR}")
+
+    list(APPEND VOX_TARGETS WorldProbe ChunkCheck)
+endif()
 
 # Compiler-specific flags
 if (MSVC)
-    foreach(target VoxWorld WorldProbe ChunkCheck)
+    foreach(target ${VOX_TARGETS})
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     endforeach()
 else()
-    foreach(target VoxWorld WorldProbe ChunkCheck)
+    foreach(target ${VOX_TARGETS})
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endforeach()
 endif()
