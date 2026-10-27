@@ -77,9 +77,9 @@ Model PickSurfaceModel(int wx, int wz, float height,
         0.45f * std::sin((px + pz) * 2.1f);
 
     int coverPct;
-    if (patch > 0.42f)       coverPct = 92;   // lush clump
-    else if (patch > 0.10f)  coverPct = 55;
-    else if (patch > -0.30f) coverPct = 14;   // sparse scatter
+    if (patch > 0.42f)       coverPct = 23;   // lush clump
+    else if (patch > 0.10f)  coverPct = 14;
+    else if (patch > -0.30f) coverPct = 4;    // sparse scatter
     else                     coverPct = 0;    // bare grass
 
     if (static_cast<uint32_t>(h >> 21) % 100u >= static_cast<uint32_t>(coverPct))
