@@ -7,7 +7,7 @@
 
 // Colour palette for the block grid.
 //
-// Cube World does not switch texture at a biome edge: the ground colour drifts
+// The surface does not switch texture at a biome edge: the ground colour drifts
 // from grass into stone into snow.  The block TYPE still changes at a
 // threshold (physics, texture slice), but the COLOUR is a smooth blend of the
 // neighbouring palettes, which removes hard diagonal seams.

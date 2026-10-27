@@ -45,9 +45,3 @@ with the `.vox` change so builds stay reproducible without running Python.
 | Grass, flowers, plants, bushes, rocks | `Foliage::PickSurfaceModel` per column |
 
 The corn models are baked but not currently placed by the generator.
-
-## Provenance
-
-These models were authored/imported as MagicaVoxel assets.  If they originate
-from a third-party pack, record its name and licence here before redistributing
-them.

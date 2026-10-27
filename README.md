@@ -2,12 +2,12 @@
 
 A minimal, high-performance C++20 infinite voxel terrain engine built with
 **DirectX 11**, **FastNoiseLite** and a **multi-threaded chunk streaming
-pipeline** inspired by *Cube World* and *Minecraft*.
+pipeline**.
 
-The world is a terraced, Cube World-style landscape: flat one-block plateaus,
-rolling plains, rounded ridges and snow-capped mountains, covered in
-MagicaVoxel trees, grass, flowers and rocks.  Everything is generated
-procedurally — no external textures, models or shader files.
+The world is a terraced voxel landscape: flat one-block plateaus, rolling
+plains, rounded ridges and snow-capped mountains, covered in MagicaVoxel trees,
+grass, flowers and rocks.  Everything is generated procedurally — no external
+textures, models or shader files.
 
 ---
 
@@ -16,7 +16,7 @@ procedurally — no external textures, models or shader files.
 - **Infinite terraced terrain:** 16 x 256 x 16 chunks streamed around the
   camera.  Generation is deterministic, so neighbouring chunks agree exactly
   at their seams.
-- **Cube World-style landscape:**
+- **Terraced landscape:**
   - Flat one-block plateaus with grassy-lipped risers, so every vertical step
     matches the movement physics.
   - Broad rolling plains, rounded ridges and high snow-capped mountains.

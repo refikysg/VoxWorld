@@ -43,8 +43,8 @@ private:
     std::array<BlockType, CHUNK_VOLUME> m_blocks;
     std::array<int16_t, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_heightMap;
 
-    // Blended colour of the top block of each column.  Cube World blends one
-    // biome palette into the next instead of switching texture at a hard line,
+    // Blended colour of the top block of each column.  One biome palette is
+    // blended into the next instead of switching texture at a hard line,
     // so the surface colour is computed continuously from height and slope
     // rather than from the discrete block type.
     std::array<DirectX::XMFLOAT3, CHUNK_SIZE_X * CHUNK_SIZE_Z> m_surfaceColor{};

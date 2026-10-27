@@ -157,7 +157,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                     BlockType neighbor = sampleBlock(nx, ny, nz);
                     if (!ShouldEmitFace(block, neighbor)) continue;
 
-                    // Minecraft-style per-face materials: grass blocks show a
+                    // Per-face materials: grass blocks show a
                     // muted grassy-dirt side instead of bright green cliffs,
                     // and snow-capped rock reveals stone on vertical faces.
                     XMFLOAT3 color = baseColor;
@@ -166,7 +166,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                         if (faceNy < 0) {
                             color = BlockPalette::Color(BlockType::Dirt, wx, y, wz);
                         } else if (faceNy == 0) {
-                            // Cube World terraces have a grassy lip: keep the
+                            // Terraces have a grassy lip: keep the
                             // vertical face close to the top colour but a
                             // touch brighter to compensate for losing the sun.
                             XMFLOAT3 grass = baseColor;
@@ -219,7 +219,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                             aoVal[v] = 1.0f;
                     }
 
-                    // Minecraft Skylight calculation:
+                    // Skylight calculation:
                     // Checks if the face vertex is exposed to open sky (or how deep it is under an overhang/ceiling)
                     float faceSkyLight = 1.0f;
                     {
@@ -228,7 +228,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                         int highestSolidInCol = m_heightMap[checkZ * CHUNK_SIZE_X + checkX];
                         if (ny < highestSolidInCol) {
                             // Under solid blocks: skylight attenuates with depth
-                            // like Minecraft light levels, so caves and
+                            // like classic voxel light levels, so overhangs and
                             // overhangs read as genuinely darker.
                             int depthUnderCeiling = highestSolidInCol - ny;
                             float clamped = 1.0f - (depthUnderCeiling * 0.18f);

@@ -11,7 +11,7 @@
 // A deterministic terrain sampler: every value is a pure function of world
 // position, so chunks can be generated independently on worker threads.
 //
-// The landscape is a gently terraced Cube World surface with rolling plains
+// The landscape is a gently terraced voxel surface with rolling plains
 // and rounded mountains.  Trees and ground cover are not voxel blocks; they
 // are MagicaVoxel models placed by the chunk generator (see Foliage).
 // ---------------------------------------------------------------------------

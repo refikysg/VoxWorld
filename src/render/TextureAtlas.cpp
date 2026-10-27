@@ -10,7 +10,7 @@
 #include <vector>
 
 bool Renderer::CreateTextureAtlas() {
-    // Cube World's readability comes from small, hand-pixeled 16x16 tiles.
+    // The look relies on small, hand-pixeled 16x16 tiles.
     // Each tile here is a greyscale detail pattern multiplied by the per-block
     // vertex colour, so one array slice serves every biome tint.
     constexpr int TILE = 16;
@@ -39,7 +39,7 @@ bool Renderer::CreateTextureAtlas() {
     for (int y = 0; y < TILE; ++y)
         for (int x = 0; x < TILE; ++x) grey(0, x, y, 255);
 
-    // Cube World's blocks are essentially FLAT colour: the surface reads as a
+    // Blocks are essentially flat colour: the surface reads as a
     // clean voxel, and all variation comes from lighting and the per-block
     // vertex tint.  Heavily patterned tiles fought both the flat-shaded look
     // and the flat-coloured MagicaVoxel props, so every opaque tile is a

@@ -52,7 +52,7 @@ Model PickSurfaceModel(int wx, int wz, float height,
                        uint8_t& outYaw, float& outTint) {
     // Hash the column so every chunk agrees, then roll a table that mixes
     // grass, flowers, plants and the occasional rock.  Sparse enough to look
-    // natural but dense enough that the ground reads as a Cube World meadow.
+    // natural but dense enough that the ground reads as a lush meadow.
     uint32_t h = static_cast<uint32_t>(wx) * 0x9E3779B1u;
     h ^= static_cast<uint32_t>(wz) * 0x85EBCA77u;
     h ^= 0x5EEDu;
@@ -132,8 +132,8 @@ float VoxelScale(Model model, Detail detail) {
     const ModelInfo& m = kModels[model];
     const int footprint = (m.sizeX < m.sizeZ) ? m.sizeX : m.sizeZ;
 
-    // Target world sizes, chosen against the reference sheet where a grass
-    // tuft is roughly knee height and a flower is half a block:
+    // Target world sizes, so a grass tuft is roughly knee height and a flower
+    // is half a block:
     //   flowers 3-4 voxels  -> ~0.55 blocks
     //   grass / plants 7    -> ~0.9-1.1 blocks
     //   bushes 6            -> ~1.2 blocks

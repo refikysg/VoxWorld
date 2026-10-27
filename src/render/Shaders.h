@@ -84,15 +84,14 @@ SamplerState blockSampler : register(s0);
 
 float3 ACESFilm(float3 x) {
     // Narkowicz ACES approximation: keeps highlights under control and gives
-    // the palette a slightly cinematic, Cube-World-ish richness.
+    // the palette a slightly cinematic richness.
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
 
-// Final grade, applied AFTER tone mapping.  Cube World's palette is punchy:
-// measuring its screenshots gives saturation ~0.63-0.70 and a luminance
-// standard deviation around 53, while an ungraded ACES render of this world
-// measured 0.56 / 32 - too bright, too pastel, too flat.  This restores the
-// contrast and chroma the reference has.
+// Final grade, applied AFTER tone mapping.  The target palette is punchy:
+// saturation around 0.63-0.70 with a wide luminance spread, while an ungraded
+// ACES render comes out near 0.56 and flat.  This restores the contrast and
+// chroma the look needs.
 float3 Grade(float3 c) {
     // Saturation, applied post-tonemap because ACES compresses chroma.
     // Kept modest: the base palette is already saturated, and pushing harder
@@ -179,7 +178,7 @@ float4 main(PSInput input) : SV_TARGET {
 
         // Neutral form shading: no colour is introduced, so the authored hue
         // survives.  Kept in a narrow band so props never wash out or go
-        // black, matching how they look on the reference sheet.
+        // black, matching the authored look.
         float ndl = max(dot(norm, sunDir), 0.0);
         float facing = 0.92 + 0.10 * ndl;          // sun-facing a touch brighter
 
@@ -244,8 +243,8 @@ float4 main(PSInput input) : SV_TARGET {
 
     // Shadow term: cool sky from above, warm bounce from the ground below.
     // The sky colour is strongly blue (0.24, 0.53, 0.96); used raw it tints
-    // every lit surface cyan, so it is pulled toward neutral first.  Cube
-    // World's greens stay green, not teal.
+    // every lit surface cyan, so it is pulled toward neutral first.  Greens
+    // stay green, not teal.
     float skyLuma = dot(skyColor, float3(0.299, 0.587, 0.114));
     float3 skyTint = lerp(skyColor, float3(skyLuma, skyLuma, skyLuma), 0.45);
     float3 skyAmbient = skyTint * 0.30;
@@ -287,7 +286,7 @@ float4 main(PSInput input) : SV_TARGET {
     // so this multiplier is purely an exposure trim.  It replaces the old
     // 1.18 boost that used to compensate for the dark patterned textures.
     float3 albedo = input.color * tex.rgb * 0.96;
-    // Cube World's palette is deliberately saturated: keep the lush greens
+    // The palette is deliberately saturated: keep the lush greens
     // vivid instead of letting ACES and fog wash them into olive grey.
     float luma = dot(albedo, float3(0.299, 0.587, 0.114));
     albedo = lerp(float3(luma, luma, luma), albedo, 1.16);
@@ -301,7 +300,7 @@ struct VSOut {
     float2 uv  : TEXCOORD0;
 };
 float4 main(VSOut input) : SV_TARGET {
-    // Cube World's small white crosshair with a dark rim.  The fullscreen
+    // The small white crosshair with a dark rim.  The fullscreen
     // triangle is discarded everywhere except the two tiny arms.
     float2 p = input.uv - 0.5;
     p.x *= 1.7778;                    // 16:9 pixel-square correction
@@ -381,8 +380,8 @@ float4 main(VSOut input) : SV_TARGET {
 
     float up = saturate(dir.y);
     // The whole palette is driven from the CPU: zenith and horizon shift from
-    // noon blue through sunset copper to a deep moonlit navy.  Cube World's
-    // sky is a deeper, more saturated azure than a plain horizon wash, so the
+    // noon blue through sunset copper to a deep moonlit navy.  The sky is a
+    // deeper, more saturated azure than a plain horizon wash, so the
     // multipliers stay away from white.
     float3 zenith  = float3(skyColor.r * 0.20, skyColor.g * 0.46, skyColor.b * 1.10);
     float3 horizon = float3(skyColor.r * 0.86, skyColor.g * 1.08, skyColor.b * 1.28) +

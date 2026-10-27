@@ -94,12 +94,12 @@ XMFLOAT3 Color(BlockType type, int wx, int wy, int wz) {
     switch (type) {
         case BlockType::Grass: {
             // Large, soft climate patches: deep forest green -> vivid meadow
-            // -> dry golden savanna.  Cube World's biomes are readable from a
-            // distance because their grass palettes are so distinct.
+            // -> dry golden savanna.  The biomes are readable from a distance
+            // because their grass palettes are so distinct.
             float climate = BiomeNoise(wx, wz, 96);
             float t = std::clamp((climate - 0.12f) / 0.76f, 0.0f, 1.0f);
-            // Cube World's grass is a warm yellow-green, not a pure green:
-            // measured from its screenshots the ground sits around R/G 0.89.
+            // The grass is a warm yellow-green, not a pure green: the target
+            // ground tone sits around R/G 0.89.
             XMFLOAT3 deep = {0.260f, 0.440f, 0.090f};
             XMFLOAT3 lush = {0.460f, 0.600f, 0.130f};
             XMFLOAT3 dry  = {0.600f, 0.500f, 0.140f};

@@ -6,7 +6,7 @@
 void TerrainGenerator::Initialize(int seed) {
     m_seed = seed;
 
-    // 1. Plains / rolling hills, broad and calm for the Cube World feel.
+    // 1. Plains / rolling hills, broad and calm.
     m_baseHeightNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
     m_baseHeightNoise.SetFrequency(0.0030f);
     m_baseHeightNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
@@ -56,9 +56,9 @@ TerrainGenerator::TerrainSample TerrainGenerator::GetTerrainSampleRaw(float raw,
                                                                      float slope) const {
     float mountain = Saturate((raw - (BASE_HEIGHT + 12.0f)) / 38.0f);
 
-    // Terraced Cube World landscape: flat one-block plateaus separated by
-    // crisp risers.  The plateaus are both more readable than a continuous
-    // surface and much closer to the reference.
+    // Terraced landscape: flat one-block plateaus separated by crisp risers.
+    // The plateaus are both more readable than a continuous surface and much
+    // closer to the intended look.
     float stepBase = std::floor(raw / TERRACE_STEP);
     float height = (stepBase + 0.5f) * TERRACE_STEP;
     height = std::floor((height + 0.001f) / TERRACE_STEP) * TERRACE_STEP;
