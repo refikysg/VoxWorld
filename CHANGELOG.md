@@ -3,6 +3,49 @@
 Version and dates are placeholders until the first tagged release; update
 `VERSION`, this file and the README together when cutting one.
 
+## [Unreleased]
+
+### Added
+
+- Voxel lighting with the classic two-channel model: per-cell sky light and
+  block light, each 0-15, flood-filled through air.  Sky light keeps level 15
+  down an open shaft, loses one level per sideways step, and stops at opaque
+  blocks; block light comes from Torch (14) and Glowstone (15).
+- Per-vertex smooth lighting plus baked ambient occlusion; the shader combines
+  `max(block, sky * nightScale)` with the per-face shade.
+- Runtime block editing: right-click places a Torch (Shift: Glowstone),
+  left-click breaks the block under the crosshair.  Edits are kept in a
+  copy-on-write overlay and survive chunk unload/reload.
+- Local light updates: placing or breaking a block re-floods the affected
+  chunk neighbourhood (at most 3x3 chunks) and remeshes only those chunks.
+- `--torch=x,y,z` QA hook and the `LightCheck` regression tool.
+- In-game command console (`F1`): `/time`, `/tp`, `/pos`, `/light`, `/chunks`,
+  `/fog`, `/torch`, `/glowstone`, `/stone`, `/break`, `/shot`, `/version`,
+  `/help`, `/clear`, with history and coloured output.  Automatable with
+  `--console` and `--cmd="/time 18"`.
+- Baked canopy shade under tree footprints (skylight only), so trees ground
+  themselves instead of floating on uniformly lit grass.
+
+### Changed
+
+- Terrain and foliage shading now comes from the voxel light channels instead
+  of directional sunlight + hemispheric ambient; night is driven by a
+  sky-light scale rather than a global ambient term.
+- The sky colour is driven by daylight rather than the key-light level, so
+  night no longer renders as a bright daytime-blue backdrop.
+- Fog is now the exact sky-horizon colour with the same tone-curve exposure;
+  the authored fog tint was removed, so fog follows sunset and night.
+- Ambient occlusion is much stronger (0.60 / 0.76 / 0.90 / 1.0) for readable
+  block depth.
+- Vertex format carries separate sky/block light values; the point-light
+  system and the player-held torch were removed.
+- Block texture array grew to 11 slices for the two emitters.
+
+### Removed
+
+- `MAX_POINT_LIGHTS`, the forward point-light loop, and the hand-held torch
+  fill light.
+
 ## [0.1.0] - 2026-10-27
 
 First release of the terrain-only engine, after removing the disabled

@@ -35,15 +35,36 @@ textures, models or shader files.
     per column on grass (rocks also on gravel).
   - Props are rigid, so a model is only placed where its whole footprint sits
     on flat ground; near/far LOD drops small props but never rescales.
-- **Lighting and sky:**
+- **Voxel lighting (block game model):**
+  - Two independent 4-bit channels per air cell: **sky light** and **block
+    light**, each 0-15.
+  - Sky light is 15 above the terrain and spreads down/sideways losing one
+    level per step, except a full-strength shaft falling straight down, which
+    stays 15 to the ground.  Caves and overhangs go dark.
+  - Block light comes from emitters: Torch (14) and Glowstone (15).  It loses
+    one level per step and is stopped by any solid block.
+  - Effective brightness is the larger of the two channels; only the sky
+    channel is dimmed at night, so torches stay just as bright at midnight.
+  - Per-vertex smooth lighting samples the four air cells around each face
+    vertex.  Ambient occlusion is deliberately strong at cube corners, and tree
+    canopies bake a soft footprint shadow on the ground beneath them (block
+    light still passes, so a torch under a tree works).
+  - Placing or breaking a block re-floods light only in the affected chunk
+    neighbourhood (at most 3x3 chunks) and remeshes it.  Edits persist in a
+    copy-on-write overlay and are re-applied when chunks stream back in.
+- **Sky and atmosphere:**
   - Fullscreen procedural sky with a gradient dome, sun disc, atmospheric
     glow, stars and a moon.
   - Chunked voxel cloud banks that drift and tile endlessly around the camera.
   - A slow day/night cycle (10 real minutes per day) drives sun/moon
-    direction, sunrise/sunset colour, ambient strength, fog and torch strength.
-  - Directional sunlight, hemispheric sky ambient, per-face shaping, softened
-    voxel ambient occlusion and a grassy-lip treatment on terrace sides.
+    direction, sunrise/sunset colour, night sky, fog and the sky-light scale.
+  - Distance fog is the sky's horizon colour exactly — same expression, same
+    tone curve — so it follows every sunset and night instead of staying a
+    fixed daytime blue.
   - ACES tone mapping plus a saturation / S-curve / split-tone grade.
+- **In-game console:** press `F1` for a Minecraft-style command panel
+  (`/time`, `/tp`, `/light`, `/chunks`, `/torch`, `/shot`, ...), with history,
+  coloured output and a debug light probe.
 - **High-performance multi-threading:**
   - Background terrain generation, CPU face culling and both foliage LOD
     meshes on worker threads (`std::jthread`).
@@ -66,11 +87,51 @@ textures, models or shader files.
 | `Left Ctrl` | Move Down |
 | `Left Shift` | Sprint (3x speed) |
 | `Mouse` | Look around (yaw & pitch) |
-| `Left Click` | Capture the mouse for look; the cursor is never captured until you click |
-| `Escape` | Exit game |
+| `Left Click` | Capture the mouse; after capture, break the block under the crosshair |
+| `Right Click` | Capture the mouse; after capture, place a Torch on the face under the crosshair |
+| `Shift` + `Right Click` | Place a Glowstone (level 15) instead of a Torch (level 14) |
+| `Ctrl` + `Right Click` | Place plain Stone, to build a roof or wall and cut off sky light |
+| `F1` or `/` | Open/close the command console |
+| `Escape` | Close the console, otherwise exit the game |
 
 The cursor is released automatically on Alt-Tab, minimize or focus loss, so the
 desktop stays usable.  Launch with `--noinput` to prevent capture entirely.
+
+The first click only captures the mouse.  Once captured, left/right clicks edit
+the world and the light flood fill updates the surrounding chunks immediately.
+Block light is only visible where it beats the sky light: in daylight a surface
+torch is washed out, while at night (or underground) it lights a warm radius.
+
+---
+
+## Console
+
+Press `F1` (or `/`, which starts a command directly) for a Minecraft-style
+command panel.  Typing is captured by the console, the mouse is released while
+it is open, `Enter` runs the command, `Up`/`Down` walk the history and
+`F1`/`Escape` close it.  A leading `/` is optional and commands are
+case-insensitive.  Output is coloured: commands are echoed in amber, errors in
+red.
+
+![Command console](docs/console.png)
+
+| Command | Effect |
+|---|---|
+| `/help` | List commands |
+| `/time [0-24]` | Set the hour; also `day`, `noon`, `sunset`, `night`, `midnight`, `add <h>` |
+| `/tp <x> <y> <z>` | Teleport the free camera |
+| `/pos` | Print camera position and time |
+| `/light` | Probe skylight/block light at the crosshair and camera cell |
+| `/chunks` | Print loaded / pending / required chunk counts |
+| `/fog <start> <end>` | Set fog distances (the colour always follows the sky) |
+| `/torch` `/glowstone` `/stone` | Place that block on the face under the crosshair |
+| `/break` | Break the block under the crosshair |
+| `/shot [name.bmp]` | Save a screenshot |
+| `/version` `/clear` | Build version / clear the log |
+
+For automation, `--console` opens the panel at startup and
+`--cmd="/time 18"` runs one command as soon as the world has settled (use the
+quoted form for commands containing spaces).
 
 ---
 
@@ -110,6 +171,9 @@ cmake --build build --config Release
 | `--freeze` | Ignore movement input so the camera stays at `--pos` |
 | `--shot=file.bmp` | Save the rendered frame to a BMP and exit |
 | `--shotframes=320` | Number of frames to render before saving (default 500) |
+| `--torch=x,y,z` | QA hook: place a torch at this air coordinate once chunks settle |
+| `--console` | Open the command console at startup |
+| `--cmd="/time 18"` | Run one console command once chunks settle (quoted for spaces) |
 | `--tour` | Warp through eight curated locations, saving `tour_XX_<name>.bmp`, then exit |
 | `--headless` | Never show the window and never capture the mouse; safe for background QA |
 | `--noinput` | Do not hide, clip or recenter the cursor |
@@ -134,15 +198,15 @@ run is in progress.
 
 | Key | Action |
 |-----|--------|
-| `F1` | Toggle the `/tp x y z` console (input is shown in the window title) |
+| `F1` | Open/close the command console (see the Console section) |
 | `F2` | Toggle camera freeze (useful after teleporting for screenshots) |
 | `F6` | Warp to the next curated tour location |
 | `F7` | Save `manual_shot.bmp` immediately |
 | `F8` | Start/stop the automatic eight-stop screenshot tour |
 
-The console accepts `/tp 100 80 -40`, `100,80,-40`, or `100 80 -40`.  The
-camera is frozen after a teleport so the view remains stable while chunks
-stream in.
+Teleport with `/tp 100 80 -40` in the console; the camera stays where it is
+put while chunks stream in.  `/time` changes the day/night cycle live, which is
+the fastest way to check fog, the night sky and torch light.
 
 ---
 
@@ -154,7 +218,7 @@ only `VoxWorld.exe`.
 
 ```powershell
 cmake -S . -B build -DVOX_BUILD_QA_TOOLS=ON
-cmake --build build --config Release --target WorldProbe ChunkCheck
+cmake --build build --config Release --target WorldProbe ChunkCheck LightCheck
 ```
 
 `WorldProbe` samples the same deterministic generator as the game:
@@ -180,6 +244,15 @@ It must report `mismatched_blocks=0`.  A mismatch means the mesher can cull a
 face against a block that is not really there, which shows up in game as a
 one-block hole in a terrain wall.
 
+`LightCheck` is the regression test for the lighting model.  It checks the
+flood fill on small synthetic volumes (open sky, roof shadow, sky shaft, torch
+falloff, opaque wall, closing/opening a hole) and the chunk integration (sky
+column, padded border agreement, a torch across a chunk seam, removal):
+
+```powershell
+.\build\qa\Release\LightCheck.exe      # prints checks=... failures=0
+```
+
 Turn the option back off (or delete `build/`) before shipping; the tools are
 development-only.
 
@@ -194,7 +267,7 @@ there are no external folders or downloads.
 |---|---|---|
 | MagicaVoxel foliage sources (32 `.vox`) | `assets/foliage/vox/` | No — bake input only |
 | Baked foliage models | `src/world/FoliageAssets.h` | Yes, compiled into the exe |
-| Block textures (9 x 16x16 slices) | `src/render/TextureAtlas.cpp` | Generated at startup |
+| Block textures (11 x 16x16 slices) | `src/render/TextureAtlas.cpp` | Generated at startup |
 | Shaders (HLSL) | `src/render/Shaders.h` | Compiled at startup |
 
 To change a tree, flower or rock, edit the `.vox` file under `assets/`, then
@@ -234,26 +307,32 @@ VoxWorld/
 |-- tools/
 |   |-- WorldProbe.cpp          # Headless terrain probe (console target)
 |   |-- ChunkCheck.cpp          # Multi-threaded generator/mesher consistency check
+|   |-- LightCheck.cpp          # Voxel light model + chunk integration check
 |   `-- bake_foliage.py         # Regenerates world/FoliageAssets.h from assets/
 `-- src/
     |-- app/
     |   |-- Main.cpp            # Win32 entry point, raw input, QA modes
+    |   |-- Console.h / .cpp    # Command parser, log, history
     |   `-- Camera.h / .cpp     # 6-DOF camera
     |-- core/
     |   `-- ThreadPool.h        # std::jthread worker pool
     |-- render/
     |   |-- Renderer.h / .cpp   # D3D11 device, frame constants, draw, clouds
+    |   |-- ConsoleOverlay.h/.cpp  # GDI text panel uploaded as a D3D texture
     |   |-- Shaders.h           # ALL HLSL, as constexpr string literals
-    |   `-- TextureAtlas.cpp    # Procedural 9-slice block texture array
+    |   `-- TextureAtlas.cpp    # Procedural 11-slice block texture array
     |-- world/
-    |   |-- BlockType.h         # The block enum (solid cubes only)
+    |   |-- BlockType.h         # The block enum (solid cubes + light emitters)
     |   |-- BlockPalette.h/.cpp # Per-block and blended surface colours
     |   |-- TerrainGenerator.h/.cpp  # Height, slope, surface block sampling
     |   |-- Chunk.h/.cpp        # Chunk storage, terrain fill, foliage placement
-    |   |-- ChunkMesh.cpp      # Face culling, AO, vertex emission
+    |   |-- ChunkLight.cpp      # Per-chunk light volume (chunk + 16-block halo)
+    |   |-- ChunkMesh.cpp       # Face culling, AO, smooth light, vertex emission
+    |   |-- VoxelLight.h/.cpp   # Two-channel 0..15 light model and flood fill
+    |   |-- WorldBlocks.h       # Copy-on-write placed/broken block overlay
     |   |-- Foliage.h/.cpp      # MagicaVoxel prop placement and meshing
     |   |-- FoliageAssets.h     # GENERATED by tools/bake_foliage.py
-    |   `-- WorldManager.h/.cpp # Chunk streaming, worker dispatch, GPU upload
+    |   `-- WorldManager.h/.cpp # Chunk streaming, worker dispatch, GPU upload, edits
     `-- third_party/
         `-- FastNoiseLite.h     # Single-header procedural noise library
 ```
@@ -282,7 +361,42 @@ VoxWorld/
   carve-outs and prevents see-through holes in terrace walls.
 - **Streaming:** distance fog ends at 190 blocks, inside the loaded radius, so
   chunks always finish loading well before they emerge from the haze.  Fog
-  colour is derived from the sky horizon colour every frame.
+  colour is the sky horizon colour exactly (same expression and exposure), so
+  the fogged world blends into the sky at every time of day.
+
+---
+
+## Voxel lighting notes
+
+- **Channels:** every air cell carries skylight and block light, each 0-15.
+  The renderer uses `max(block, sky * nightScale)`, then applies ambient
+  occlusion and the classic per-face shade.
+- **Sky light:** 15 above the terrain.  It loses one level per sideways step
+  and per step down *unless* the light is at full 15 and falls straight down,
+  so an open shaft stays bright all the way to the floor.  A roof or a dug
+  tunnel produces 0 below and a 15, 14, 13 ... gradient at the opening.
+- **Block light:** Torch = 14, Glowstone = 15, and every solid block stops it.
+  An emitter's light steps 14 -> 13 -> ... through air; a wall one block away
+  cuts it completely.
+- **Time of day:** only the sky channel is scaled (about 0.30 at midnight,
+  1.0 at noon).  Block light is never scaled, so a torch is as bright in a dark
+  cave at midnight as at noon; in daylight the sky channel overpowers it.
+- **Updates:** place or break a block and the light is recomputed for the
+  loaded chunks within 15 blocks (at most 3x3), then those chunks are
+  remeshed.  Chunks that load later are lit on arrival and see the edit
+  overlay, so builds and tunnels survive chunk unload/reload.
+- **Emitters are blocks:** Torch and Glowstone are full opaque cubes with their
+  own texture slices; right-click places a Torch, Shift+right-click a
+  Glowstone.
+- **Depth cues:** ambient occlusion is strong at cube corners and creases;
+  tree canopies bake a soft ground shadow (skylight only, so torches still
+  work underneath).  Fog is the sky's horizon colour exactly and uses the same
+  tone curve, so it tracks dawn, sunset and night instead of staying a fixed
+  blue.
+
+| Day (sky 15 everywhere) | Sunset (sky light dimming) | Night, one torch |
+|---|---|---|
+| ![Daytime voxel lighting](docs/lighting/day.png) | ![Sunset sky light](docs/lighting/sunset.png) | ![Torch pool at night](docs/lighting/night-torch.png) |
 
 ---
 
