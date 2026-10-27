@@ -1,5 +1,7 @@
 # VoxWorld
 
+**Version 0.1.0** · 2026-10-27 · [CHANGELOG](CHANGELOG.md)
+
 A minimal, high-performance C++20 infinite voxel terrain engine built with
 **DirectX 11**, **FastNoiseLite** and a **multi-threaded chunk streaming
 pipeline**.
@@ -218,6 +220,8 @@ its source and licence.
 ```text
 VoxWorld/
 |-- CMakeLists.txt              # CMake build configuration
+|-- VERSION                     # Project version (single source of truth)
+|-- CHANGELOG.md                # Release notes
 |-- LICENSE                     # MIT License
 |-- README.md                   # Project documentation
 |-- ARCHITECTURE.md             # Module map, invariants, QA workflow
@@ -277,6 +281,16 @@ VoxWorld/
 - **Streaming:** distance fog ends at 190 blocks, inside the loaded radius, so
   chunks always finish loading well before they emerge from the haze.  Fog
   colour is derived from the sky horizon colour every frame.
+
+---
+
+## Versioning
+
+`VERSION` is the single source of truth: CMake reads it into the project
+version and passes it to the game, which shows it in the window title.  When
+cutting a release, bump `VERSION`, add a dated entry to
+[CHANGELOG.md](CHANGELOG.md) and update the line at the top of this README.
+The current `0.1.0` / 2026-10-27 values are placeholders for the first cut.
 
 ---
 

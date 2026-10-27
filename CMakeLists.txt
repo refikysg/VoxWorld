@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
-project(VoxWorld LANGUAGES CXX)
+
+# Single source of truth for the project version (also surfaced in the window
+# title).  Bump VERSION, CHANGELOG.md and README.md together.
+get_filename_component(VOX_VERSION_FILE "${CMAKE_CURRENT_LIST_DIR}/VERSION" ABSOLUTE)
+file(STRINGS "${VOX_VERSION_FILE}" VOX_VERSION LIMIT_COUNT 1)
+string(STRIP "${VOX_VERSION}" VOX_VERSION)
+
+project(VoxWorld VERSION ${VOX_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +52,7 @@ set(VOX_SOURCES
 # ---- Game (Win32 subsystem: no console window) -----------------------------
 add_executable(VoxWorld WIN32 ${VOX_SOURCES})
 target_include_directories(VoxWorld PRIVATE ${VOX_INCLUDE_DIRS})
+target_compile_definitions(VoxWorld PRIVATE VOX_VERSION="${VOX_VERSION}")
 target_link_libraries(VoxWorld PRIVATE
     d3d11
     d3dcompiler

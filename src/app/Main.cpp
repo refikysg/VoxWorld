@@ -18,6 +18,11 @@
 #include "Camera.h"
 #include "WorldManager.h"
 
+// Injected by CMake from the VERSION file; fall back for non-CMake builds.
+#ifndef VOX_VERSION
+#define VOX_VERSION "dev"
+#endif
+
 // Globals
 static Camera*       g_camera       = nullptr;
 static Renderer*     g_renderer     = nullptr;
@@ -63,10 +68,10 @@ static constexpr int kTourStopCount =
 static void UpdateConsoleTitle() {
     if (!g_hwnd) return;
     if (!g_consoleOpen) {
-        SetWindowTextW(g_hwnd, L"VoxWorld");
+        SetWindowTextW(g_hwnd, L"VoxWorld " VOX_VERSION);
         return;
     }
-    std::wstring title = L"VoxWorld | /tp ";
+    std::wstring title = L"VoxWorld " VOX_VERSION L" | /tp ";
     title += g_consoleInput;
     SetWindowTextW(g_hwnd, title.c_str());
 }
@@ -269,7 +274,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
 
     HWND hwnd = CreateWindowEx(
-        0, L"VoxWorldClass", L"VoxWorld - Infinite Voxel Terrain",
+        0, L"VoxWorldClass", L"VoxWorld " VOX_VERSION L" - Infinite Voxel Terrain",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT,
         rc.right - rc.left, rc.bottom - rc.top,
@@ -504,7 +509,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
         if (fpsTimer >= 1.0f) {
             DirectX::XMFLOAT3 p = camera.GetPosition();
             std::wstringstream ss;
-            ss << L"VoxWorld | FPS: " << frameCount
+            ss << L"VoxWorld " VOX_VERSION L" | FPS: " << frameCount
                << L" | Chunks: " << worldManager.GetLoadedChunkCount()
                << L" | Pending: " << worldManager.GetPendingCount()
                << L" | XYZ: " << static_cast<int>(std::floor(p.x)) << L","
