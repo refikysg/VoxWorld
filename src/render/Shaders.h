@@ -126,15 +126,6 @@ float3 Finish(float3 lit, float3 worldPos) {
 
 float4 main(PSInput input) : SV_TARGET {
     float3 norm  = normalize(input.normal);
-    float3 toEye = normalize(cameraPos - input.worldPos);
-
-    // ---- Emissive blocks (glow crystals, lava) ---------------------------
-    if (input.material > 1.5 && input.material < 2.5) {
-        float pulse = 0.90 + 0.10 * sin(time * 2.4 + input.worldPos.x * 0.7 +
-                                         input.worldPos.y * 1.3 + input.worldPos.z * 0.4);
-        float3 emission = input.color * (1.35 * pulse);
-        return float4(Finish(emission, input.worldPos), 1.0);
-    }
 
     // ---- Voxel clouds -----------------------------------------------------
     // Vertex colour.x carries the face tone (1.0 top, 0.66 sides, 0.52
@@ -172,39 +163,6 @@ float4 main(PSInput input) : SV_TARGET {
         cloud = lerp(cloud, haze, fade * 0.90);
 
         return float4(Grade(ACESFilm(cloud)), 1.0);
-    }
-
-    // ---- Water ------------------------------------------------------------
-    if (input.material > 0.5) {
-        float2 wp = input.worldPos.xz;
-        // A gentle domain warp keeps the wave pattern from forming perfectly
-        // straight highlight bands across large rivers and lakes.
-        float2 q = wp + float2(sin(wp.y * 0.15) * 2.5, cos(wp.x * 0.13) * 2.5);
-        float  sky = input.skylight;
-        float  night = saturate(padding2.x);
-
-        // Water is shaded from a constant up-facing normal.  The 1-block
-        // steps between nearby water columns then blend into the surface
-        // instead of catching the sky reflection as bright contour lines.
-        //
-        // Water also has to follow the key light, or it stays a bright blue
-        // sheet while the terrain goes dark at night.  Sun elevation drives
-        // the albedo strength; moonlight keeps a faint sheen.
-        float sunAmount = saturate(sunColor.r * 0.55 + sunColor.g * 0.45);
-        float dayLit = 0.30 + 0.70 * sunAmount;
-        float3 water = input.color * (0.58 + 0.34 * sky) * dayLit;
-        water += skyColor * 0.10 * dayLit * (1.0 - 0.50 * night);
-
-        float shimmer = sin(q.x * 0.90 + q.y * 1.10 + time * 1.2) * 0.5 + 0.5;
-        water += float3(0.012, 0.020, 0.032) * shimmer * (1.0 - 0.6 * night);
-        float wave = sin(wp.x * 0.34 + time * 0.65) * sin(wp.y * 0.41 - time * 0.48);
-        water += float3(0.020, 0.045, 0.060) * wave * sky * (1.0 - 0.55 * night);
-
-        float3 r    = reflect(-sunDir, float3(0.0, 1.0, 0.0));
-        float  spec = pow(saturate(dot(r, toEye)), 90.0);
-        water += sunColor * spec * 0.18 * sky * (1.0 - 0.65 * night);
-
-        return float4(Finish(water, input.worldPos), 1.0);
     }
 
     // ---- Voxel foliage ----------------------------------------------------

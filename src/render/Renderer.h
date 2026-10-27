@@ -21,20 +21,9 @@ struct Vertex {
     DirectX::XMFLOAT3 color;
     float             ao;
     float             skylight; // 0 = deep underground, 1 = open sky
-    float             material; // 0 = solid, 1 = water, 2 = emissive
+    float             material; // -1 = foliage, 0 = terrain, 3 = cloud
     float             texId;    // slice in the procedural block-texture array
     DirectX::XMFLOAT2 uv;       // 0..1 block texture coordinates
-};
-
-// A light source for the dynamic lighting pass.  The only dynamic light today
-// is the player's handheld torch, filled in directly by BeginFrame; the
-// constant buffer keeps room for more so emissive world content can be added
-// back cheaply.
-struct VoxelLight {
-    DirectX::XMFLOAT3 position = {0.0f, 0.0f, 0.0f};
-    float             radius   = 10.0f;
-    DirectX::XMFLOAT3 color    = {1.0f, 1.0f, 1.0f};
-    float             intensity = 1.0f;
 };
 
 struct alignas(16) CBPerFrame {
