@@ -16,11 +16,12 @@ src/
   core/       ThreadPool.h    std::jthread worker pool
   render/     Renderer.h      public API, vertex format, per-frame constants
               Renderer.cpp    D3D11 setup, frame constants, clouds, screenshot
+              Presets.*       art presets (palette, sky, light, grade) and switch
               ConsoleOverlay.*  GDI-rendered text panel uploaded as a texture
               Shaders.h       ALL HLSL as constexpr strings (compiled at runtime)
               TextureAtlas.cpp  procedural 11-slice 16x16 block texture array
   world/      BlockType.h     the block enum: solid cubes, plus two light emitters
-              BlockPalette.*  per-block colours + blended surface colour
+              BlockPalette.*  data-driven palette; active one is a global
               TerrainGenerator.*  height, slope, surface block sampling
               Chunk.*         one 16x256x16 column, terrain fill, foliage
               ChunkLight.cpp  per-chunk light volume (chunk + 16-block halo)
@@ -133,7 +134,39 @@ time of day, so a torch reads the same at noon and at midnight.
 
 ---
 
-## Hard invariants
+## Art presets
+
+A look is a `Preset` (`render/Presets.h/.cpp`): palette, sky and key-light
+colours, voxel light response, tone curve and AO strength.  `Presets::Apply`
+publishes the palette globally (`BlockPalette::SetActive`) and bumps its
+version; the renderer reads `Presets::Active()` every frame and forwards the
+scalar part in `CBPerFrame`.
+
+| Where | What the preset controls |
+|---|---|
+| `CBPerFrame::grade` | exposure (also sky/cloud), saturation, contrast, AO strength |
+| `CBPerFrame::lightShader` | sky/block light exponents, sky-tint weight, block intensity |
+| `CBPerFrame::padding3.rgb` | block-light colour |
+| `CBPerFrame::surface.x` | grass terrace-lip lift |
+| `CBPerFrame::extra.x` | cloud light response |
+| `Renderer::BeginFrame` | sky/day/dusk/night colours, sun colours, night sky floor |
+| `Preset::palette` | every block colour and the per-block noise strength |
+
+Because the constants live in the shared cbuffer, `Grade()` in `kWorldPS` and
+in `kSkyPS` stay identical by construction; only the exposure *input* differs
+(clouds multiply by `grade.x` twice, matching their old inset exposure).
+
+**Palette switch cost.**  Colours are baked per vertex, so a palette change
+needs a remesh.  `WorldManager` records `BlockPalette::Version()` per chunk and
+`RefreshPaletteChunks` rebuilds up to 48 stale chunks per frame, nearest
+first — light is *not* recomputed, only the mesh — so the visible world
+restyles in roughly a second with no stall.  Chunks that are never reached are
+restyled the next time they stream in.
+
+**API.**  `/preset` lists, `/preset <id>` switches (unique prefix accepted),
+and `--preset=<id>` applies one before the first frame.
+
+---
 
 These are load-bearing; several were added to fix real see-through holes.
 
@@ -167,6 +200,10 @@ These are load-bearing; several were added to fix real see-through holes.
     pad (`Chunk::LIGHT_PAD`) are coupled to the maximum light radius.  The
     chunk border must be bit-identical between neighbours; `LightCheck`
     verifies both the generated and the edited case.
+11. Colour is baked per vertex from the *active* palette.  Never read colours
+    anywhere except through `BlockPalette::Active()` (or `Color()`); anything
+    that caches colours must also record `BlockPalette::Version()` so a preset
+    switch can restyle it (`LoadedChunk::paletteVersion`).
 
 ---
 
@@ -197,8 +234,12 @@ that texture through `kUiVS/kUiPS` with the alpha blend state (`CreateUiResource
   command); `Esc`/`F1` close; `Up`/`Down` history; `Enter` executes.  While
   open the console owns `WM_KEYDOWN`/`WM_CHAR` and the mouse capture is
   released.
-- Commands: `/help`, `/time`, `/tp`, `/pos`, `/light`, `/chunks`, `/fog`,
-  `/torch`, `/glowstone`, `/stone`, `/break`, `/shot`, `/version`, `/clear`.
+- Commands: `/preset`, `/help`, `/time`, `/tp`, `/pos`, `/light`, `/chunks`,
+  `/fog`, `/torch`, `/glowstone`, `/stone`, `/break`, `/shot`, `/version`,
+  `/clear`.
+- Scripts: `Console::ExecuteScript` splits on `|`, so `--cmd="preset noir |
+  time 22 | torch"` runs three commands.  Note `--cmd` also freezes the camera
+  (a scripted run must not drift off `--pos`).
 - `/light` uses `WorldManager::GetTarget` (the ray-cast hit and the empty face
   cell) plus `GetPackedLightAt` to print the sky/block levels as integers.
 - QA: `--console` opens the panel at startup; `--cmd="/time 18"` executes one
@@ -214,8 +255,8 @@ font asset.
 
 1. Add the value to `BlockType` (`world/BlockType.h`).
 2. Emit it from `TerrainGenerator::SurfaceBlock` (or `GetBlockType`).
-3. Give it a colour in `BlockPalette::Color`, and include it in the blended
-   surface mix if it can be a top block.
+3. Give it a colour in `BlockPalette::Color(const Palette&, ...)` and add the
+   field to `Palette`, then fill it in **every** preset in `Presets.cpp`.
 4. Give it a texture slice in `ChunkMesh.cpp::BlockTexId` and (if new) a tile
    in `TextureAtlas.cpp`.
 5. Rebuild, run `--smoketest` (shader/device check), then a `--shot` view.
@@ -284,6 +325,17 @@ The console is scriptable for screenshots:
 `--cmd` uses the quoted form for commands containing spaces; the panel is
 opened automatically so the command's output is visible in the capture.
 
+Preset comparison (same viewpoint, same hour, one render each):
+
+```powershell
+foreach ($p in 'vivid','pastel','cinematic','retro','alpine','noir') {
+  .\build\Release\VoxWorld.exe --headless --pos=0,80,40 --look=180,10 `
+      --time=15 --preset=$p --shot="look_$p.bmp" --shotframes=110
+}
+```
+
+`docs/presets/` holds the published gallery produced exactly this way.
+
 Useful inspection spots:
 
 | Purpose | `--pos` |
@@ -324,8 +376,11 @@ Probe world data directly instead of guessing from a screenshot:
   neighbour.  A world-space foliage shadow map would remove it.
 - The console overlay uses GDI and has no scrolling or tab completion; the log
   keeps the last 200 lines and the panel shows the last screenful.
+- A preset switch restyles only the chunks it reaches; far loaded chunks keep
+  the old palette until they stream back in or are remeshed by an edit.
 - One-block terrace risers can read as dark slits from just below an edge;
-  they are steps, not holes.  `AO_TABLE` in `ChunkMesh.cpp` is the dial.
+  they are steps, not holes.  `AO_TABLE` in `ChunkMesh.cpp` is the dial, and
+  each preset can scale it with `aoStrength`.
 - No collision or player physics: the camera is a freecam.
 - No mobs or spawning logic; `Chunk::GetBlockLight`/`GetSkyLight` are the
   queries a spawn rule would use.

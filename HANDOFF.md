@@ -212,6 +212,20 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
   typing is captured, the mouse is released, Up/Down walks history.
   `--console` opens it at startup and `--cmd="/time 18"` runs one command once
   the world has settled (used for the screenshot QA).
+- **Art presets.**  `render/Presets.*` defines six looks — `vivid` (the old
+  look, default), `pastel`, `cinematic`, `retro`, `alpine`, `noir`.  A preset
+  carries the block `Palette`, sky/key-light/night colours, voxel light
+  exponents and torch colour, tone curve (exposure/saturation/contrast), AO
+  strength and cloud response.  The constants travel in `CBPerFrame`
+  (`grade`, `lightShader`, `padding3`, `surface`, `extra`), so the terrain and
+  sky shaders share one `Grade()` and cannot drift.
+  `BlockPalette` is now data-driven (`SetActive` + `Version`);
+  `WorldManager::RefreshPaletteChunks` remeshes up to 48 stale chunks per
+  frame, nearest first, so switching restyles the visible world in ~1 s with
+  no stall and without recomputing light.
+  Console: `/preset` lists (active marked), `/preset <name>` switches
+  (unique prefix OK).  CLI: `--preset=<id>`.  Scripts: `--cmd="preset noir |
+  time 22 | torch"` chains with `|`.  Gallery: `docs/presets/`.
 
 ### Verification (this working tree)
 
@@ -224,6 +238,8 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 | `--headless --tour` | 8/8 frames written |
 | `--benchmark --benchframes=300` | ~1245 fps, 797 chunks |
 | Console `--cmd="/time 18"` / `/light` / `/torch` | command output and placement verified in screenshots |
+| Preset switch (`--preset=` and `/preset`) | all six rendered; gallery in `docs/presets/` |
+| Scripted chain `--cmd="preset noir \| time 22 \| torch"` | runs all three; verified |
 | Docs screenshots | `docs/lighting/{day,sunset,night-torch}.png` |
 
 ### Known gaps
@@ -238,6 +254,10 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
   chunk border can leave a small unshaded strip in the neighbour.
 - The console overlay uses GDI and has no scrolling or tab completion; the log
   keeps the last 200 lines and the panel shows the last screenful.
+- A preset switch only restyles the chunks it reaches (48/frame, nearest
+  first); far loaded chunks keep the old palette until they stream back in.
+- Preset colours are per-vertex, so a future per-block accent variation would
+  need either a texture change or a second palette channel.
 
 ### Suggested commit split
 
@@ -247,4 +267,5 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 4. Editing overlay + input + relight/remesh.
 5. Fog / AO / canopy shade.
 6. Console overlay + commands.
-7. Docs.
+7. Art presets (`Presets.*`, data-driven `BlockPalette`, shader uniforms).
+8. Docs.
