@@ -4,18 +4,24 @@ project(VoxWorld LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Win32 subsystem
-set(CMAKE_WIN32_EXECUTABLE ON)
-
 # Source layout
 #   app/          entry point, camera
 #   render/       Direct3D 11 renderer, shaders, texture atlas
-#   world/        terrain generation, chunks, meshing, foliage
+#   world/        terrain generation, palette, chunks, meshing, foliage
 #   core/         small shared utilities (thread pool)
 #   third_party/  vendored single-header libraries
 #
 # Every directory is on the include path, so headers are included by bare name
 # ("Chunk.h") regardless of which folder the including file lives in.
+set(VOX_INCLUDE_DIRS
+    src
+    src/app
+    src/core
+    src/render
+    src/world
+    src/third_party
+)
+
 set(VOX_SOURCES
     src/app/Main.cpp
     src/app/Camera.cpp
@@ -29,18 +35,9 @@ set(VOX_SOURCES
     src/world/WorldManager.cpp
 )
 
+# ---- Game (Win32 subsystem: no console window) -----------------------------
 add_executable(VoxWorld WIN32 ${VOX_SOURCES})
-
-target_include_directories(VoxWorld PRIVATE
-    src
-    src/app
-    src/core
-    src/render
-    src/world
-    src/third_party
-)
-
-# Link DirectX and Win32 libraries
+target_include_directories(VoxWorld PRIVATE ${VOX_INCLUDE_DIRS})
 target_link_libraries(VoxWorld PRIVATE
     d3d11
     d3dcompiler
@@ -48,9 +45,20 @@ target_link_libraries(VoxWorld PRIVATE
     dxguid
 )
 
+# ---- Headless world probe (console) ----------------------------------------
+add_executable(WorldProbe
+    tools/WorldProbe.cpp
+    src/world/TerrainGenerator.cpp
+)
+target_include_directories(WorldProbe PRIVATE ${VOX_INCLUDE_DIRS})
+
 # Compiler-specific flags
 if (MSVC)
-    target_compile_options(VoxWorld PRIVATE /W4 /permissive-)
+    foreach(target VoxWorld WorldProbe)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+    endforeach()
 else()
-    target_compile_options(VoxWorld PRIVATE -Wall -Wextra)
+    foreach(target VoxWorld WorldProbe)
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endforeach()
 endif()

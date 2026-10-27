@@ -2,7 +2,7 @@
 Bakes the MagicaVoxel foliage pack into a compact C++ header.
 
 Source: C:\\Users\\YASAROGLU\\Desktop\\Foliage\\vox\\**.vox  (MagicaVoxel format)
-Output: src/FoliageAssets.h  (no external files needed at runtime)
+Output: src/world/FoliageAssets.h  (no external files needed at runtime)
 
 Each model becomes:
   - a size (x, y, z) in source voxels
@@ -17,7 +17,7 @@ import os
 import struct
 
 SRC = r"C:\Users\YASAROGLU\Desktop\Foliage\vox"
-OUT = os.path.join(os.path.dirname(__file__), "..", "src", "FoliageAssets.h")
+OUT = os.path.join(os.path.dirname(__file__), "..", "src", "world", "FoliageAssets.h")
 
 # Logical model order in the runtime enum.  Keep in sync with FoliageModel in
 # the generated header (it is emitted in this order).

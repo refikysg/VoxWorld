@@ -1,29 +1,66 @@
-// Development-only single-voxel probe: WorldProbe x y z
-#include "WorldNoise.h"
+// Development-only world probe.
+//
+//   WorldProbe <x> <z>        print a terrain column summary
+//   WorldProbe <x> <y> <z>    print one block plus the column summary
+//
+// Uses the same deterministic generator as the game, so the values match what
+// the chunk builder sees.
+#include "TerrainGenerator.h"
 
 #include <cstdio>
 #include <cstdlib>
 
+namespace {
+
+const char* BlockName(BlockType type) {
+    switch (type) {
+        case BlockType::Air:       return "air";
+        case BlockType::Grass:     return "grass";
+        case BlockType::Dirt:      return "dirt";
+        case BlockType::Stone:     return "stone";
+        case BlockType::DeepStone: return "deepstone";
+        case BlockType::Gravel:    return "gravel";
+        case BlockType::Snow:      return "snow";
+    }
+    return "?";
+}
+
+int BlockAt(const TerrainGenerator& terrain, int x, int y, int z) {
+    return static_cast<int>(terrain.GetVoxelAt(x, y, z));
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
-    if (argc < 4) return 2;
-    int x = std::atoi(argv[1]);
-    int y = std::atoi(argv[2]);
-    int z = std::atoi(argv[3]);
-    WorldNoise world;
-    world.Initialize(1337);
-    WorldNoise::ColumnContext ctx = world.GetColumnContext(
+    if (argc != 3 && argc != 4) {
+        std::printf("usage: WorldProbe <x> <z> | <x> <y> <z>\n");
+        return 2;
+    }
+
+    TerrainGenerator terrain;
+    terrain.Initialize(1337);
+
+    const int x = std::atoi(argv[1]);
+    const int z = (argc == 3) ? std::atoi(argv[2]) : std::atoi(argv[3]);
+    const int y = (argc == 4) ? std::atoi(argv[2]) : -1;
+
+    TerrainGenerator::TerrainSample ts = terrain.GetTerrainSample(
         static_cast<float>(x) + 0.5f, static_cast<float>(z) + 0.5f);
-    WorldNoise::DungeonSample ds;
-    bool hasDungeon = world.SampleDungeon(x, y, z, ctx, ds);
-    std::printf("block=%d dungeon=%d dungeonType=%d terrainH=%.1f water=%.1f rooms=%d\n",
-                static_cast<int>(world.GetBlockType(x, y, z, ctx)),
-                hasDungeon ? 1 : 0, static_cast<int>(ds.type),
-                ctx.terrain.height, ctx.terrain.waterHeight, ctx.roomCount);
-    for (int i = 0; i < ctx.roomCount; ++i) {
-        const WorldNoise::DungeonRoom& r = ctx.rooms[i];
-        std::printf(" room cell=(%d,%d) center=(%d,%d) floor=%d ceil=%d half=(%d,%d)\n",
-                    r.cellX, r.cellZ, r.centerX, r.centerZ, r.floorY, r.ceilY,
-                    r.halfX, r.halfZ);
+    const int maxY = static_cast<int>(ts.height);
+
+    std::printf("column (%d,%d): height=%.1f slope=%.2f mountain=%.2f top=%s\n",
+                x, z, ts.height, ts.slope, ts.mountain,
+                BlockName(terrain.GetVoxelAt(x, maxY, z)));
+
+    for (int dy = 3; dy >= 0; --dy) {
+        const int yy = maxY - dy;
+        std::printf("  y=%-3d %s\n", yy, BlockName(terrain.GetVoxelAt(x, yy, z)));
+    }
+
+    if (y >= 0) {
+        std::printf("block (%d,%d,%d) = %s [%d]\n",
+                    x, y, z, BlockName(terrain.GetVoxelAt(x, y, z)),
+                    BlockAt(terrain, x, y, z));
     }
     return 0;
 }
