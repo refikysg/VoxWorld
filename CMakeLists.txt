@@ -21,6 +21,7 @@ set(VOX_SOURCES
     src/app/Camera.cpp
     src/render/Renderer.cpp
     src/render/TextureAtlas.cpp
+    src/world/BlockPalette.cpp
     src/world/Chunk.cpp
     src/world/ChunkMesh.cpp
     src/world/Foliage.cpp

@@ -73,12 +73,6 @@ private:
         return y * (CHUNK_SIZE_X * CHUNK_SIZE_Z) + z * CHUNK_SIZE_X + x;
     }
 
-    static DirectX::XMFLOAT3 GetBlockColor(BlockType type, int wx, int wy, int wz);
-    // Continuous biome surface colour: mixes grass / stone / snow by weight
-    // instead of switching at a threshold, giving the soft transitions
-    // Cube World has.
-    static DirectX::XMFLOAT3 BlendedSurfaceColor(int wx, int wz,
-                                                 const TerrainGenerator::TerrainSample& ts);
     BlockType GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
     bool IsOccluding(int x, int y, int z, const TerrainGenerator& terrain) const;

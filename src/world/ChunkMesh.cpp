@@ -4,6 +4,7 @@
 // file owns the face tables, block texture slices and the vertex/face
 // emission rules, while Chunk.cpp owns terrain and prop placement.
 #include "Chunk.h"
+#include "BlockPalette.h"
 #include <cmath>
 
 using namespace DirectX;
@@ -134,7 +135,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
 
                 int wx = m_chunkX * CHUNK_SIZE_X + x;
                 int wz = m_chunkZ * CHUNK_SIZE_Z + z;
-                XMFLOAT3 baseColor = GetBlockColor(block, wx, y, wz);
+                XMFLOAT3 baseColor = BlockPalette::Color(block, wx, y, wz);
 
                 // The top block of a column takes the continuously blended
                 // surface colour.  Block types still change at a threshold,
@@ -163,7 +164,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                     float faceNy = FACE_NORMALS[face][1];
                     if (block == BlockType::Grass) {
                         if (faceNy < 0) {
-                            color = GetBlockColor(BlockType::Dirt, wx, y, wz);
+                            color = BlockPalette::Color(BlockType::Dirt, wx, y, wz);
                         } else if (faceNy == 0) {
                             // Cube World terraces have a grassy lip: keep the
                             // vertical face close to the top colour but a
@@ -176,7 +177,7 @@ ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
                             };
                         }
                     } else if (block == BlockType::Snow && faceNy <= 0) {
-                        XMFLOAT3 stone = GetBlockColor(BlockType::Stone, wx, y, wz);
+                        XMFLOAT3 stone = BlockPalette::Color(BlockType::Stone, wx, y, wz);
                         color = { stone.x * 1.15f, stone.y * 1.15f, stone.z * 1.18f };
                     }
 
