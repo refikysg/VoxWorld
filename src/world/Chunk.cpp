@@ -41,6 +41,14 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                 }
 
                 BlockType block = worldNoise.GetBlockType(wx, y, wz, ctx);
+
+                // With caves and dungeons disabled nothing below the surface
+                // may be air.  A single stray pocket punched a see-through hole
+                // in a terrace wall (visible sky inside the cliff), so the
+                // interior is filled unconditionally instead of trusted.
+                if (block == BlockType::Air && y < maxY)
+                    block = (y >= maxY - 3) ? BlockType::Dirt : BlockType::Stone;
+
                 SetBlock(x, y, z, block);
 
                 if (block != BlockType::Air && !IsDecoration(block)) {
