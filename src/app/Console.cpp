@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include "Camera.h"
+#include "Presets.h"
 #include "Renderer.h"
 #include "WorldManager.h"
 
@@ -104,6 +105,7 @@ std::wstring Console::CurrentTimeText() const {
 
 void Console::PrintHelp() {
     Print(L"Commands:");
+    Print(L"  /preset [name]           switch art preset (Tab list)");
     Print(L"  /help                    this list");
     Print(L"  /time [0-24|day|noon|sunset|night|midnight|add <h>]");
     Print(L"  /tp <x> <y> <z>          teleport the free camera");
@@ -116,6 +118,19 @@ void Console::PrintHelp() {
     Print(L"  /shot [name.bmp]         save a screenshot");
     Print(L"  /version                 build version");
     Print(L"  /clear                   clear this log");
+    Print(L"Scripts: /a | /b runs both, e.g. --cmd=\"preset noir | time 22 | shot look\"");
+}
+
+void Console::ExecuteScript(const std::wstring& script) {
+    size_t start = 0;
+    while (start <= script.size()) {
+        const size_t end = script.find(L'|', start);
+        const std::wstring step = script.substr(
+            start, end == std::wstring::npos ? std::wstring::npos : end - start);
+        Execute(step);
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
 }
 
 void Console::Execute(const std::wstring& command) {
@@ -137,6 +152,27 @@ void Console::Execute(const std::wstring& command) {
     iss >> token;
     std::wstring name = Lower(token);
     if (!name.empty() && name[0] == L'/') name.erase(0, 1);
+
+    if (name == L"preset" || name == L"presets" || name == L"look") {
+        std::wstring arg;
+        if (!(iss >> arg)) {
+            // No argument: list every preset with the active one marked.
+            Print(L"Art presets (use /preset <name>):");
+            Print(NarrowToWide(Presets::List().c_str()));
+            return;
+        }
+        std::string keyId;
+        for (wchar_t c : arg) keyId.push_back(static_cast<char>(c));
+        const int index = Presets::Find(keyId);
+        if (index < 0) {
+            Print(L"!unknown preset '" + arg + L"' - try /preset");
+            return;
+        }
+        Presets::Apply(index);
+        Print(L"preset " + NarrowToWide(Presets::Active().name) + L" (" +
+              NarrowToWide(Presets::Active().id) + L")");
+        return;
+    }
 
     if (name == L"help") {
         PrintHelp();

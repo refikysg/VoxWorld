@@ -41,6 +41,19 @@ struct alignas(16) CBPerFrame {
     // x = night factor, y = time of day, z = twilight, w = skylight scale
     // (the time-of-day multiplier applied to the sky-light channel).
     DirectX::XMFLOAT4 padding2;
+    // xyz = block-light colour of the active preset.
+    DirectX::XMFLOAT4 padding3;
+    // ---- Art preset (see Presets.h) -------------------------------------
+    // x = exposure, y = saturation, z = contrast, w = AO strength
+    DirectX::XMFLOAT4 grade;
+    // x = sky-light exponent, y = block-light exponent,
+    // z = sky-light colour weight, w = block-light intensity
+    DirectX::XMFLOAT4 lightShader;
+    // x = grass-shade lift, y = unused, z = unused, w = unused
+    DirectX::XMFLOAT4 surface;
+    // x = cloud light response, y = flat-colour switch, z = unused,
+    // w = unused
+    DirectX::XMFLOAT4 extra;
 };
 
 struct ChunkGPUData {

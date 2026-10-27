@@ -41,6 +41,7 @@ set(VOX_SOURCES
     src/app/Camera.cpp
     src/app/Console.cpp
     src/render/ConsoleOverlay.cpp
+    src/render/Presets.cpp
     src/render/Renderer.cpp
     src/render/TextureAtlas.cpp
     src/world/BlockPalette.cpp

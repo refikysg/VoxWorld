@@ -65,6 +65,18 @@ cbuffer CBPerFrame : register(b0) {
     float4   fogColor;
     // x = night, y = time of day, z = twilight, w = skylight scale.
     float4   padding2;
+    // xyz = block-light colour of the active preset.
+    float4   padding3;
+    // ---- Art preset (see Presets.h) ---------------------------------------
+    // x = exposure, y = saturation, z = contrast, w = AO strength
+    float4   grade;
+    // x = sky-light exponent, y = block-light exponent,
+    // z = sky-light colour weight, w = block-light intensity
+    float4   lightShader;
+    // x = grass-shade lift, y = unused, z = unused, w = unused
+    float4   surface;
+    // x = cloud light response, y = flat-colour switch, z = unused, w = unused
+    float4   extra;
 };
 struct PSInput {
     float4 pos        : SV_POSITION;
@@ -82,30 +94,29 @@ struct PSInput {
 Texture2DArray blockTex : register(t0);
 SamplerState blockSampler : register(s0);
 
+// Narkowicz ACES approximation: keeps highlights under control and gives the
+// palette a slightly cinematic richness.
 float3 ACESFilm(float3 x) {
-    // Narkowicz ACES approximation: keeps highlights under control and gives
-    // the palette a slightly cinematic richness.
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
 
-// Final grade, applied AFTER tone mapping.  The target palette is punchy:
-// saturation around 0.63-0.70 with a wide luminance spread, while an ungraded
-// ACES render comes out near 0.56 and flat.  This restores the contrast and
-// chroma the look needs.
+// Final grade, applied AFTER tone mapping.  Saturation and an S-curve are
+// driven by the active preset so each style keeps its own identity.
 float3 Grade(float3 c) {
+    float sat = grade.y;
+    float sCurve = grade.z;
+
     // Saturation, applied post-tonemap because ACES compresses chroma.
-    // Kept modest: the base palette is already saturated, and pushing harder
-    // tipped yellow-green grass over into pure yellow.
     float l = dot(c, float3(0.299, 0.587, 0.114));
-    c = lerp(float3(l, l, l), c, 0.86);
+    c = lerp(float3(l, l, l), c, sat);
 
     // Gentle S-curve: a little more punch in the shadows and highlights
     // without crushing either end.
     c = saturate(c);
-    c = c * c * (3.0 - 2.0 * c) * 0.80 + c * 0.20;
+    float3 curved = c * c * (3.0 - 2.0 * c);
+    c = lerp(c, curved, sCurve);
 
-    // Very slight split-tone: warm highlights, cool shadows.  Enough to break
-    // the uniform blue-green cast, not enough to recolour the greens.
+    // Split-tone: cool shadows, warm highlights, or the reverse.
     float lum = dot(c, float3(0.299, 0.587, 0.114));
     c *= lerp(float3(1.00, 0.99, 1.06), float3(1.12, 1.02, 0.84), lum);
 
@@ -118,7 +129,7 @@ float3 Finish(float3 lit, float3 worldPos) {
     // The sky shader grades its horizon with the same ACES + exposure.  Fog
     // therefore has to use that exposure too, or fully fogged terrain lands a
     // few percent darker than the sky it is supposed to disappear into.
-    return Grade(ACESFilm(lerp(lit, fogColor.rgb, fogFactor) * 0.76));
+    return Grade(ACESFilm(lerp(lit, fogColor.rgb, fogFactor) * grade.x));
 }
 
 float4 main(PSInput input) : SV_TARGET {
@@ -135,7 +146,7 @@ float4 main(PSInput input) : SV_TARGET {
         float3 cloud    = lerp(blueGrey, chalk, tt);
 
         float3 n = normalize(input.normal);
-        cloud += sunColor * (0.04 + 0.06 * saturate(dot(n, sunDir)));
+        cloud += sunColor * extra.x * (0.04 + 0.06 * saturate(dot(n, sunDir)));
         cloud *= input.ao;
         cloud *= (1.0 - saturate(padding2.x) * 0.74);
 
@@ -159,7 +170,7 @@ float4 main(PSInput input) : SV_TARGET {
         float3 haze    = lerp(fogColor.rgb, sunColor * 0.90, sunHaze * 0.45);
         cloud = lerp(cloud, haze, fade * 0.90);
 
-        return float4(Grade(ACESFilm(cloud)), 1.0);
+        return float4(Grade(ACESFilm(cloud * grade.x)), 1.0);
     }
 
     // ---- Voxel foliage ----------------------------------------------------
@@ -171,9 +182,9 @@ float4 main(PSInput input) : SV_TARGET {
         float3 albedo = input.color;
         float faceShade = input.ao;
 
-        float skyLight   = pow(saturate(input.lightSky), 1.35) * padding2.w;
-        float blockLight = pow(saturate(input.lightBlock), 1.15);
-        float light      = max(skyLight, blockLight);
+        float skyLight   = pow(saturate(input.lightSky), lightShader.x) * padding2.w;
+        float blockLight = pow(saturate(input.lightBlock), lightShader.y);
+        float light      = max(skyLight, blockLight * lightShader.w);
 
         return float4(Finish(albedo * light * faceShade, input.worldPos), 1.0);
     }
@@ -183,20 +194,23 @@ float4 main(PSInput input) : SV_TARGET {
     // Two 0..15 channels arrive as 0..1 vertex values.  Skylight is worth less
     // at night (padding2.w) while block light is never scaled, so a torch is
     // exactly as bright at midnight as at noon.  Effective brightness is the
-    // larger of the two channels.
-    float skyLight   = pow(saturate(input.lightSky), 1.35) * padding2.w;
-    float blockLight = pow(saturate(input.lightBlock), 1.15);
+    // larger of the two channels.  Exponents and the block-light colour come
+    // from the active preset.
+    float skyLight   = pow(saturate(input.lightSky), lightShader.x) * padding2.w;
+    float blockLight = pow(saturate(input.lightBlock), lightShader.y);
 
     // The sky channel picks up the key light's colour (warm at sunset,
-    // moon-blue at night); the block channel is the warm amber of a torch.
-    // Block light deliberately exceeds 1: a level-14 torch should read as a
-    // light source, not just as "slightly brighter than night".
+    // moon-blue at night); the block channel is the preset's emitter colour
+    // baked at its intensity.  Block light deliberately exceeds 1 for the
+    // presets that want a torch to read as a light source, not just as
+    // "slightly brighter than night".
     float3 keyTint = sunColor /
         max(dot(sunColor, float3(0.3333, 0.3333, 0.3333)), 0.001);
-    float3 skyLightColor   = lerp(float3(1.0, 1.0, 1.0), saturate(keyTint), 0.35);
-    float3 blockLightColor = float3(1.30, 0.80, 0.42);
+    float3 skyLightColor   = lerp(float3(1.0, 1.0, 1.0), saturate(keyTint),
+                                  lightShader.z);
+    // lightShader.w is the block-light intensity; its colour is padding3.xyz.
     float3 lightColor = max(skyLightColor * skyLight,
-                            blockLightColor * blockLight);
+                            padding3.rgb * lightShader.w * blockLight);
 
     // Classic per-face shaping.  It multiplies the voxel light so boxes keep
     // their form even when every face has the same light level.
@@ -212,10 +226,10 @@ float4 main(PSInput input) : SV_TARGET {
     }
 
     // Grassy terrace lips are only one block tall.  Full side shading turns
-    // every riser into a dark notch when seen from above, so lift them most of
-    // the way to the top surface (texId 2 is the grass side tile).
+    // every riser into a dark notch when seen from above, so lift them toward
+    // the top surface (texId 2 is the grass side tile).
     if (abs(input.texId - 2.0) < 0.1) {
-        faceShade = max(faceShade, 0.86);
+        faceShade = max(faceShade, saturate(surface.x));
     }
 
     float4 tex = blockTex.Sample(blockSampler, float3(input.uv, input.texId));
@@ -228,8 +242,10 @@ float4 main(PSInput input) : SV_TARGET {
     float luma = dot(albedo, float3(0.299, 0.587, 0.114));
     albedo = lerp(float3(luma, luma, luma), albedo, 1.16);
 
-    // AO multiplies everything: crevices read as contact shadow.
-    float3 lit = albedo * lightColor * faceShade * input.ao;
+    // AO multiplies everything: crevices read as contact shadow.  The preset
+    // decides how deep the crease goes (grade.w = 0 disables it).
+    float ao = lerp(1.0, input.ao, grade.w);
+    float3 lit = albedo * lightColor * faceShade * ao;
     return float4(Finish(lit, input.worldPos), 1.0);
 }
 )HLSL";
@@ -317,6 +333,13 @@ cbuffer CBPerFrame : register(b0) {
     float4   fogColor;
     // x = night, y = time of day, z = twilight, w = skylight scale.
     float4   padding2;
+    float4   padding3;
+    // ---- Art preset (see Presets.h) ---------------------------------------
+    // x = exposure, y = saturation, z = contrast, w = AO strength
+    float4   grade;
+    float4   lightShader;
+    float4   surface;
+    float4   extra;
 };
 struct VSOut {
     float4 pos : SV_POSITION;
@@ -328,12 +351,14 @@ float3 ACESFilm(float3 x) {
 }
 
 // Must match the world shader's grade exactly: the sky and the land are
-// tonemapped separately, so an identical curve keeps them consistent.
+// tonemapped separately, so an identical curve keeps them consistent.  The
+// per-preset constants arrive in the same cbuffer, so the two can never drift.
 float3 Grade(float3 c) {
     float l = dot(c, float3(0.299, 0.587, 0.114));
-    c = lerp(float3(l, l, l), c, 0.86);
+    c = lerp(float3(l, l, l), c, grade.y);
     c = saturate(c);
-    c = c * c * (3.0 - 2.0 * c) * 0.80 + c * 0.20;
+    float3 curved = c * c * (3.0 - 2.0 * c);
+    c = lerp(c, curved, grade.z);
     float lum = dot(c, float3(0.299, 0.587, 0.114));
     c *= lerp(float3(1.00, 0.99, 1.06), float3(1.12, 1.02, 0.84), lum);
     return saturate(c);
@@ -379,7 +404,7 @@ float4 main(VSOut input) : SV_TARGET {
 
     // Sky is graded with the same curve as the world, otherwise the ground
     // gets punchy while the sky stays pastel and the two stop matching.
-    return float4(Grade(ACESFilm(col * 0.76)), 1.0);
+    return float4(Grade(ACESFilm(col * grade.x)), 1.0);
 }
 )HLSL";
 

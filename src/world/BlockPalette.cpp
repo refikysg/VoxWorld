@@ -5,7 +5,6 @@
 
 using namespace DirectX;
 
-namespace BlockPalette {
 namespace {
 
 uint32_t ColorHash(int x, int y, int z) {
@@ -52,7 +51,39 @@ float Smooth01(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+// The default palette, kept as the literal the original code used.
+constexpr Palette kDefaultPalette = {
+    /* grassDeep   */ {0.260f, 0.440f, 0.090f},
+    /* grassLush   */ {0.460f, 0.600f, 0.130f},
+    /* grassDry    */ {0.600f, 0.500f, 0.140f},
+    /* dirt        */ {0.500f, 0.350f, 0.220f},
+    /* stoneCool   */ {0.450f, 0.470f, 0.520f},
+    /* stoneWarm   */ {0.560f, 0.540f, 0.500f},
+    /* deepStone   */ {0.260f, 0.290f, 0.360f},
+    /* gravel      */ {0.500f, 0.490f, 0.470f},
+    /* snow        */ {0.800f, 0.850f, 0.920f},
+    /* torch       */ {0.950f, 0.700f, 0.280f},
+    /* glowstone   */ {1.000f, 0.890f, 0.580f},
+    /* noiseScale  */ 1.0f,
+};
+
+Palette  g_active = kDefaultPalette;
+uint32_t g_version = 1;
+
 } // namespace
+
+namespace BlockPalette {
+
+void SetActive(const Palette& palette) {
+    g_active = palette;
+    ++g_version;
+}
+
+const Palette& Active() { return g_active; }
+
+uint32_t Version() { return g_version; }
+
+void BumpVersion() { ++g_version; }
 
 XMFLOAT3 BlendedSurfaceColor(int wx, int wz,
                              const TerrainGenerator::TerrainSample& ts) {
@@ -87,9 +118,13 @@ XMFLOAT3 BlendedSurfaceColor(int wx, int wz,
 }
 
 XMFLOAT3 Color(BlockType type, int wx, int wy, int wz) {
+    return Color(g_active, type, wx, wy, wz);
+}
+
+XMFLOAT3 Color(const Palette& p, BlockType type, int wx, int wy, int wz) {
     // Per-block variation keeps large flat voxel surfaces from looking like
     // plastic.  It is deterministic, so chunks always agree at the seams.
-    float n = ColorNoise(wx, wy, wz) - 0.5f;
+    float n = (ColorNoise(wx, wy, wz) - 0.5f) * p.noiseScale;
 
     switch (type) {
         case BlockType::Grass: {
@@ -100,9 +135,9 @@ XMFLOAT3 Color(BlockType type, int wx, int wy, int wz) {
             float t = std::clamp((climate - 0.12f) / 0.76f, 0.0f, 1.0f);
             // The grass is a warm yellow-green, not a pure green: the target
             // ground tone sits around R/G 0.89.
-            XMFLOAT3 deep = {0.260f, 0.440f, 0.090f};
-            XMFLOAT3 lush = {0.460f, 0.600f, 0.130f};
-            XMFLOAT3 dry  = {0.600f, 0.500f, 0.140f};
+            const XMFLOAT3& deep = p.grassDeep;
+            const XMFLOAT3& lush = p.grassLush;
+            const XMFLOAT3& dry  = p.grassDry;
             XMFLOAT3 c;
             if (t < 0.55f) {
                 float u = t / 0.55f;
@@ -119,44 +154,47 @@ XMFLOAT3 Color(BlockType type, int wx, int wy, int wz) {
         }
         case BlockType::Dirt: {
             float strata = std::sin(static_cast<float>(wy) * 0.5f) * 0.03f;
-            return {0.50f + strata + n * 0.03f, 0.35f + strata * 0.7f + n * 0.02f, 0.22f};
+            return {p.dirt.x + strata + n * 0.03f,
+                    p.dirt.y + strata * 0.7f + n * 0.02f,
+                    p.dirt.z + n * 0.02f};
         }
         case BlockType::Stone: {
             // Sedimentary banding across elevations.
             float strata = std::sin(static_cast<float>(wy) * 0.40f) * 0.5f + 0.5f;
-            XMFLOAT3 coolStone = {0.45f, 0.47f, 0.52f};
-            XMFLOAT3 warmStone = {0.56f, 0.54f, 0.50f};
+            const XMFLOAT3& cool = p.stoneCool;
+            const XMFLOAT3& warm = p.stoneWarm;
             return {
-                coolStone.x * (1.0f - strata) + warmStone.x * strata + n * 0.035f,
-                coolStone.y * (1.0f - strata) + warmStone.y * strata + n * 0.030f,
-                coolStone.z * (1.0f - strata) + warmStone.z * strata + n * 0.030f
+                cool.x * (1.0f - strata) + warm.x * strata + n * 0.035f,
+                cool.y * (1.0f - strata) + warm.y * strata + n * 0.030f,
+                cool.z * (1.0f - strata) + warm.z * strata + n * 0.030f
             };
         }
         case BlockType::DeepStone: {
             float strata = std::sin(static_cast<float>(wy) * 0.9f +
                                     static_cast<float>(wx) * 0.03f) * 0.5f + 0.5f;
             return {
-                0.25f + strata * 0.06f + n * 0.025f,
-                0.27f + strata * 0.06f + n * 0.025f,
-                0.34f + strata * 0.07f + n * 0.025f
+                p.deepStone.x + (strata - 0.5f) * 0.12f + n * 0.025f,
+                p.deepStone.y + (strata - 0.5f) * 0.12f + n * 0.025f,
+                p.deepStone.z + (strata - 0.5f) * 0.14f + n * 0.025f
             };
         }
         case BlockType::Gravel: {
             float pebble = std::sin(static_cast<float>(wx) * 1.7f +
                                     static_cast<float>(wz) * 2.3f +
                                     static_cast<float>(wy) * 0.8f) * 0.5f + 0.5f;
-            return {0.50f + pebble * 0.10f + n * 0.03f,
-                    0.49f + pebble * 0.09f + n * 0.03f,
-                    0.47f + pebble * 0.08f + n * 0.03f};
+            return {p.gravel.x + (pebble - 0.5f) * 0.20f + n * 0.03f,
+                    p.gravel.y + (pebble - 0.5f) * 0.18f + n * 0.03f,
+                    p.gravel.z + (pebble - 0.5f) * 0.16f + n * 0.03f};
         }
         case BlockType::Snow:
-            return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
+            return {p.snow.x + n * 0.04f, p.snow.y + n * 0.03f, p.snow.z + n * 0.02f};
         case BlockType::Torch:
             // Warm amber; the block-light tint in the shader does the glow,
             // this is the colour of the stick/flame cube itself.
-            return {0.95f + n * 0.02f, 0.70f + n * 0.03f, 0.28f + n * 0.02f};
+            return {p.torch.x + n * 0.02f, p.torch.y + n * 0.03f, p.torch.z + n * 0.02f};
         case BlockType::Glowstone:
-            return {1.00f + n * 0.01f, 0.89f + n * 0.02f, 0.58f + n * 0.02f};
+            return {p.glowstone.x + n * 0.01f, p.glowstone.y + n * 0.02f,
+                    p.glowstone.z + n * 0.02f};
         default:
             return {1.00f, 0.00f, 1.00f};   // magenta: missing palette entry
     }

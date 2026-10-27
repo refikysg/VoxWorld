@@ -1,4 +1,5 @@
 #include "WorldManager.h"
+#include "BlockPalette.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -220,6 +221,7 @@ void WorldManager::ProcessCompletedMeshes(Renderer& renderer, int maxUploads) {
 
         LoadedChunk lc;
         lc.chunk = std::move(cm.chunk);
+        lc.paletteVersion = BlockPalette::Version();
         lc.gpuData = renderer.CreateChunkBuffers(cm.meshData.vertices, cm.meshData.indices);
         if (!cm.foliageNear.indices.empty()) {
             lc.foliageNear = renderer.CreateChunkBuffers(cm.foliageNear.vertices,
@@ -232,6 +234,47 @@ void WorldManager::ProcessCompletedMeshes(Renderer& renderer, int maxUploads) {
         m_loadedChunks[key] = std::move(lc);
 
         ++uploaded;
+    }
+
+    RefreshPaletteChunks(renderer);
+}
+
+void WorldManager::RefreshPaletteChunks(Renderer& renderer) {
+    const uint32_t version = BlockPalette::Version();
+
+    size_t stale = 0;
+    for (const auto& [key, lc] : m_loadedChunks) {
+        (void)key;
+        if (lc.paletteVersion != version) ++stale;
+    }
+    if (stale == 0) return;
+
+    // Rebuild a batch per frame while the screen is being restyled.  Chunks
+    // that never get remeshed here are caught the next time they stream in.
+    constexpr size_t kMaxPerFrame = 48;
+
+    const DirectX::XMFLOAT3 eye = renderer.GetCameraPosition();
+    std::vector<std::pair<float, uint64_t>> order;
+    order.reserve(stale);
+    for (const auto& [key, lc] : m_loadedChunks) {
+        if (lc.paletteVersion == version) continue;
+        const float dx = static_cast<float>(lc.chunk->GetChunkX() * CHUNK_SIZE_X + 8) - eye.x;
+        const float dz = static_cast<float>(lc.chunk->GetChunkZ() * CHUNK_SIZE_Z + 8) - eye.z;
+        order.emplace_back(dx * dx + dz * dz, key);
+    }
+    std::sort(order.begin(), order.end());
+
+    const std::shared_ptr<const EditMap> edits = CurrentEdits();
+    const size_t count = (std::min)(kMaxPerFrame, order.size());
+    for (size_t i = 0; i < count; ++i) {
+        auto it = m_loadedChunks.find(order[i].second);
+        if (it == m_loadedChunks.end()) continue;
+        LoadedChunk& lc = it->second;
+
+        // Only the colours changed, so lighting does not need re-running.
+        const ChunkMeshData mesh = lc.chunk->BuildMesh(m_terrain, edits.get());
+        lc.gpuData = renderer.CreateChunkBuffers(mesh.vertices, mesh.indices);
+        lc.paletteVersion = version;
     }
 }
 
@@ -378,6 +421,7 @@ void WorldManager::RelightChunk(LoadedChunk& lc, const EditMap& edits) {
 
     ChunkMeshData mesh = lc.chunk->BuildMesh(m_terrain, &edits);
     lc.gpuData = m_renderer.CreateChunkBuffers(mesh.vertices, mesh.indices);
+    lc.paletteVersion = BlockPalette::Version();
 
     ChunkMeshData foliageNear = lc.chunk->BuildFoliageMesh(Foliage::Detail::Near);
     ChunkMeshData foliageFar  = lc.chunk->BuildFoliageMesh(Foliage::Detail::Far);

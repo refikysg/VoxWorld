@@ -11,6 +11,8 @@ class Renderer;
 class WorldManager;
 class Camera;
 
+// A scripted command sequence: "--cmd=preset alpine" or
+// "--cmd=\"/time 18 | preset noir | shot look.bmp\"" (split on '|').
 class Console {
 public:
     void Initialize(Renderer* renderer, WorldManager* world, Camera* camera);
@@ -21,6 +23,8 @@ public:
 
     void Print(const std::wstring& text);
     void Execute(const std::wstring& command);
+    // Runs each '|'-separated command in order.
+    void ExecuteScript(const std::wstring& script);
 
     // Returns true when the key was consumed by the console.
     bool HandleKeyDown(unsigned int virtualKey);
