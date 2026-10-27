@@ -73,17 +73,12 @@ private:
     static constexpr float BASE_HEIGHT  = 54.0f;
     static constexpr float TERRACE_STEP = 1.0f;
 
-    // Exact memo of the last K complete terrain samples.  Chunk meshing keeps
-    // asking for the same columns (neighbour ring and AO corners), so
-    // repeating the noise evaluation is a large part of building a mesh.
+    // Exact memo of the last K complete terrain samples, kept per thread: the
+    // chunk generator and mesher run on several workers at once, and a shared
+    // memo let one thread read a key that another thread was overwriting.
     static constexpr int TERRAIN_CACHE = 32;
-    struct TerrainCacheEntry {
-        int   x = 0x7FFFFFFF;
-        int   z = 0x7FFFFFFF;
-        TerrainSample sample{};
-    };
-    mutable TerrainCacheEntry m_terrainCache[TERRAIN_CACHE]{};
-    mutable int m_terrainCacheSlot = 0;
+
+    int m_seed = 1337;
 
     FastNoiseLite m_baseHeightNoise;
     FastNoiseLite m_mountainNoise;

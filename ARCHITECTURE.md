@@ -77,6 +77,12 @@ These are load-bearing; several were added to fix real see-through holes.
    output.
 6. Foliage ownership is decided by a 16-block cell; the chunk containing the
    model's minimum corner emits it, so models are never duplicated at seams.
+7. Any cache of terrain samples is **per thread**.  Chunk generation and
+   meshing run concurrently on the same generator; a shared memo once let a
+   reader match a cache key while another worker overwrote the sample, which
+   displaced a column and culled a face over air — the isolated one-block holes
+   in terrace walls.  `ChunkCheck` is the regression test for this: it must
+   report `mismatched_blocks=0`.
 
 ---
 
@@ -107,6 +113,13 @@ Shader/device check (no window, no screenshots):
 
 ```powershell
 .\build\Release\VoxWorld.exe --headless --smoketest
+```
+
+Generator/mesher contract check (multi-threaded, must report 0 mismatches):
+
+```powershell
+cmake --build build --config Release --target ChunkCheck
+.\build\Release\ChunkCheck.exe 8
 ```
 
 Deterministic view (waits for chunks, writes a BMP):

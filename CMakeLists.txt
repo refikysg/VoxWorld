@@ -52,13 +52,24 @@ add_executable(WorldProbe
 )
 target_include_directories(WorldProbe PRIVATE ${VOX_INCLUDE_DIRS})
 
+# ---- Concurrency / determinism check (console) -----------------------------
+add_executable(ChunkCheck
+    tools/ChunkCheck.cpp
+    src/world/BlockPalette.cpp
+    src/world/Chunk.cpp
+    src/world/ChunkMesh.cpp
+    src/world/Foliage.cpp
+    src/world/TerrainGenerator.cpp
+)
+target_include_directories(ChunkCheck PRIVATE ${VOX_INCLUDE_DIRS})
+
 # Compiler-specific flags
 if (MSVC)
-    foreach(target VoxWorld WorldProbe)
+    foreach(target VoxWorld WorldProbe ChunkCheck)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     endforeach()
 else()
-    foreach(target VoxWorld WorldProbe)
+    foreach(target VoxWorld WorldProbe ChunkCheck)
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endforeach()
 endif()

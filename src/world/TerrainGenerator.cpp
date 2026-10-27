@@ -4,6 +4,8 @@
 #include <cmath>
 
 void TerrainGenerator::Initialize(int seed) {
+    m_seed = seed;
+
     // 1. Plains / rolling hills, broad and calm for the Cube World feel.
     m_baseHeightNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
     m_baseHeightNoise.SetFrequency(0.0030f);
@@ -77,15 +79,33 @@ TerrainGenerator::ColumnContext TerrainGenerator::GetColumnContextAt(int ix, int
 }
 
 TerrainGenerator::TerrainSample TerrainGenerator::GetTerrainSampleCached(int ix, int iz) const {
-    for (int i = 0; i < TERRAIN_CACHE; ++i) {
-        if (m_terrainCache[i].x == ix && m_terrainCache[i].z == iz)
-            return m_terrainCache[i].sample;
+    // Per-thread memo.  A memo shared by all workers was read by one thread
+    // while another overwrote the slot: the reader matched the key, then read
+    // a sample belonging to a different column.  The mesher samples chunks
+    // outside its own through this path, so a displaced column culled a face
+    // over air - the isolated one-block holes in terrace walls.  ChunkCheck
+    // reproduces it (about 6 of 10 runs) against a shared memo.
+    struct Entry {
+        bool  valid = false;
+        int   seed  = 0;
+        int   x     = 0x7FFFFFFF;
+        int   z     = 0x7FFFFFFF;
+        TerrainSample sample{};
+    };
+    static thread_local Entry cache[TERRAIN_CACHE];
+    static thread_local int slot = 0;
+
+    for (const Entry& entry : cache) {
+        if (entry.valid && entry.seed == m_seed &&
+            entry.x == ix && entry.z == iz) {
+            return entry.sample;
+        }
     }
     TerrainSample s = GetTerrainSample(static_cast<float>(ix) + 0.5f,
                                        static_cast<float>(iz) + 0.5f);
 
-    m_terrainCache[m_terrainCacheSlot] = {ix, iz, s};
-    m_terrainCacheSlot = (m_terrainCacheSlot + 1) % TERRAIN_CACHE;
+    cache[slot] = {true, m_seed, ix, iz, s};
+    slot = (slot + 1) % TERRAIN_CACHE;
     return s;
 }
 

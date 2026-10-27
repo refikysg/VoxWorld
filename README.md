@@ -144,7 +144,7 @@ stream in.
 
 ---
 
-## World probe
+## World probe and checks
 
 `WorldProbe` is a headless console tool that samples the same deterministic
 generator as the game:
@@ -158,6 +158,19 @@ cmake --build build --config Release --target WorldProbe
 It prints the terraced height, slope, highland factor and the top blocks of a
 column, which is the fastest way to check a world coordinate without a
 screenshot.
+
+`ChunkCheck` is the regression check for the generator/mesher contract.  It
+generates and meshes a block of chunks on N threads, then compares every stored
+block against the generator's own answer:
+
+```powershell
+cmake --build build --config Release --target ChunkCheck
+.\build\Release\ChunkCheck.exe 8
+```
+
+It must report `mismatched_blocks=0`.  A mismatch means the mesher can cull a
+face against a block that is not really there, which shows up in game as a
+one-block hole in a terrain wall.
 
 ---
 
@@ -199,6 +212,7 @@ VoxWorld/
 |   `-- foliage/vox/            # MagicaVoxel source models (bake input only)
 |-- tools/
 |   |-- WorldProbe.cpp          # Headless terrain probe (console target)
+|   |-- ChunkCheck.cpp          # Multi-threaded generator/mesher consistency check
 |   `-- bake_foliage.py         # Regenerates world/FoliageAssets.h from assets/
 `-- src/
     |-- app/
