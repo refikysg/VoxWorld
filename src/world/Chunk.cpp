@@ -51,6 +51,15 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                 }
             }
 
+            // Invariant: the surface block of a column is never air.  Any
+            // generator edge case that left a gap here showed up as a one-block
+            // hole with the sky visible through the terrain, so rather than
+            // trust the samplers this is enforced once per column.
+            if (GetBlock(x, maxY, z) == BlockType::Air && maxY > 0) {
+                SetBlock(x, maxY, z, BlockType::Grass);
+                highestSolid = (std::max)(highestSolid, maxY);
+            }
+
             m_heightMap[z * CHUNK_SIZE_X + x] = static_cast<int16_t>(highestSolid);
             m_surfaceColor[z * CHUNK_SIZE_X + x] = BlendedSurfaceColor(wx, wz, ctx.terrain);
             SampleFoliage(worldNoise, wx, wz, maxY, maxWaterY, ctx);
