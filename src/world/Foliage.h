@@ -25,9 +25,7 @@ struct Placement {
     float    tint   = 1.0f;  // brightness multiplier (autumn etc.)
 };
 
-// A decoration placed by the chunk generator.  Also used as the per-chunk
-// list type, hence the alias below.
-using FoliagePlacement = Placement;
+// A decoration placed by the chunk generator.
 
 // Footprint of a model after rotation, in world blocks.
 void GetFootprint(Model model, uint8_t yaw, int& outX, int& outZ, int& outY);

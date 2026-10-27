@@ -29,21 +29,13 @@ public:
     // Voxel foliage (MagicaVoxel assets): the per-column decorations this
     // chunk owns, plus the mesh built from them.  Kept separate from the
     // terrain mesh so foliage can be culled/rebuilt independently.
-    const std::vector<Foliage::Placement>& GetFoliage() const { return m_foliage; }
     ChunkMeshData BuildFoliageMesh(Foliage::Detail detail = Foliage::Detail::Near) const;
-    int GetFoliageCellX() const { return m_foliageCellX; }
-    int GetFoliageCellZ() const { return m_foliageCellZ; }
 
     int GetChunkX() const { return m_chunkX; }
     int GetChunkZ() const { return m_chunkZ; }
 
     BlockType GetBlock(int x, int y, int z) const;
     void      SetBlock(int x, int y, int z, BlockType type);
-
-    int GetHighestSolidY(int x, int z) const {
-        if (x < 0 || x >= CHUNK_SIZE_X || z < 0 || z >= CHUNK_SIZE_Z) return 0;
-        return m_heightMap[z * CHUNK_SIZE_X + x];
-    }
 
 private:
     int m_chunkX;
