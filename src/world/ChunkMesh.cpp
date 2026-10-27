@@ -57,8 +57,6 @@ static float BlockTexId(BlockType type, int face) {
         case BlockType::Leaves:       return 14.0f;
         case BlockType::AutumnLeaves: return 14.0f;
         case BlockType::PineLeaves:   return 15.0f;
-        case BlockType::MossCarpet:   return 16.0f;
-        case BlockType::GlowCrystal:  return 17.0f;
         case BlockType::Flower:       return 18.0f;
         case BlockType::GrassTuft:    return 19.0f;
         case BlockType::WaterSolid:   return 0.0f; // flat slice: pure block colour
@@ -155,84 +153,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
         return b != BlockType::Air && b != BlockType::Water && !IsDecoration(b);
     };
 
-    // Emits a small inset box centred on (cx,cy,cz) in world space.  Used for
-    // torches, crystals, mushrooms and moss mats so props read as objects in
-    // the room instead of full-size glowing blocks.
-    auto addInsetBox = [&](float cx, float cy, float cz,
-                           float sx, float sy, float sz,
-                           XMFLOAT3 color, float material, float skylight,
-                           float texId) {
-        for (int face = 0; face < 6; ++face) {
-            uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
-            for (int v = 0; v < 4; ++v) {
-                Vertex vert;
-                vert.position = {
-                    cx + (FACE_VERTS[face][v][0] - 0.5f) * sx,
-                    cy + (FACE_VERTS[face][v][1] - 0.5f) * sy,
-                    cz + (FACE_VERTS[face][v][2] - 0.5f) * sz
-                };
-                vert.normal   = { FACE_NORMALS[face][0], FACE_NORMALS[face][1],
-                                  FACE_NORMALS[face][2] };
-                vert.color    = color;
-                vert.ao       = 1.0f;
-                vert.skylight = skylight;
-                vert.material = material;
-                vert.texId    = texId;
-                vert.uv       = FaceUV(face, v);
-                mesh.vertices.push_back(vert);
-            }
-            mesh.indices.push_back(baseIdx + 0);
-            mesh.indices.push_back(baseIdx + 1);
-            mesh.indices.push_back(baseIdx + 2);
-            mesh.indices.push_back(baseIdx + 0);
-            mesh.indices.push_back(baseIdx + 2);
-            mesh.indices.push_back(baseIdx + 3);
-        }
-    };
-
-    // Two crossed, alpha-tested quads.  Used for grass tufts and flowers;
-    // both faces are emitted so the player can walk around them.
-    auto addCross = [&](float cx, float cy, float cz, float width, float height,
-                        float texId, XMFLOAT3 color, float skylight) {
-        auto plane = [&](float ax, float az, float bx, float bz) {
-            XMFLOAT3 p[4] = {
-                {cx + ax, cy,       cz + az},
-                {cx + bx, cy,       cz + bz},
-                {cx + bx, cy + height, cz + bz},
-                {cx + ax, cy + height, cz + az}
-            };
-            XMFLOAT2 uvs[4] = {{0,0}, {1,0}, {1,1}, {0,1}};
-            uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
-            for (int v = 0; v < 4; ++v) {
-                Vertex vert;
-                vert.position = p[v];
-                vert.normal   = {0.0f, 1.0f, 0.0f};
-                vert.color    = color;
-                vert.ao       = 1.0f;
-                vert.skylight = skylight;
-                vert.material = 0.0f;
-                vert.texId    = texId;
-                vert.uv       = uvs[v];
-                mesh.vertices.push_back(vert);
-            }
-            mesh.indices.push_back(baseIdx + 0);
-            mesh.indices.push_back(baseIdx + 1);
-            mesh.indices.push_back(baseIdx + 2);
-            mesh.indices.push_back(baseIdx + 0);
-            mesh.indices.push_back(baseIdx + 2);
-            mesh.indices.push_back(baseIdx + 3);
-            // Back facing copy.
-            mesh.indices.push_back(baseIdx + 0);
-            mesh.indices.push_back(baseIdx + 2);
-            mesh.indices.push_back(baseIdx + 1);
-            mesh.indices.push_back(baseIdx + 0);
-            mesh.indices.push_back(baseIdx + 3);
-            mesh.indices.push_back(baseIdx + 2);
-        };
-        plane(-width * 0.5f, -width * 0.5f, width * 0.5f, width * 0.5f);
-        plane( width * 0.5f, -width * 0.5f, -width * 0.5f, width * 0.5f);
-    };
-
     for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
         for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
             for (int x = 0; x < CHUNK_SIZE_X; ++x) {
@@ -256,51 +176,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                     baseColor = m_surfaceColor[colIdx];
                 }
                 float material  = GetBlockMaterial(block);
-
-                // Glowing crystals are rendered as small inset cubes rather
-                // than full 1x1 blocks, so they read as gems in a cave wall
-                // instead of giant glowing cubes.
-                if (block == BlockType::GlowCrystal) {
-                    const float size = 0.42f;
-                    addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.5f,
-                                worldZBase + z + 0.5f, size, size, size,
-                                baseColor, 2.0f, 0.5f, 0.0f);
-                    continue;
-                }
-
-                // Veloren-style cave mushrooms: a slim pale stalk under a
-                // two-tier glowing cap.  One voxel can therefore read as a
-                // complete mushroom instead of a block.
-                if (block == BlockType::GlowMushroom) {
-                    uint32_t h = static_cast<uint32_t>(wx * 73856093) ^
-                                 static_cast<uint32_t>(wz * 19349663) ^
-                                 static_cast<uint32_t>(y * 83492791);
-                    float leanX = ((h & 7u) - 3.0f) * 0.012f;
-                    float leanZ = (((h >> 3) & 7u) - 3.0f) * 0.012f;
-                    XMFLOAT3 stemColor = {0.72f, 0.80f, 0.62f};
-                    addInsetBox(worldXBase + x + 0.5f + leanX,
-                                static_cast<float>(y) + 0.30f,
-                                worldZBase + z + 0.5f + leanZ,
-                                0.11f, 0.60f, 0.11f, stemColor, 0.0f, 0.25f, 0.0f);
-                    addInsetBox(worldXBase + x + 0.5f + leanX,
-                                static_cast<float>(y) + 0.68f,
-                                worldZBase + z + 0.5f + leanZ,
-                                0.58f, 0.20f, 0.58f, baseColor, 2.0f, 0.25f, 0.0f);
-                    addInsetBox(worldXBase + x + 0.5f + leanX,
-                                static_cast<float>(y) + 0.83f,
-                                worldZBase + z + 0.5f + leanZ,
-                                0.38f, 0.16f, 0.38f, baseColor, 2.0f, 0.25f, 0.0f);
-                    continue;
-                }
-
-                // Moss carpets are flat mats: a thin, walk-through layer that
-                // turns grey cave floors into damp green grottoes.
-                if (block == BlockType::MossCarpet) {
-                    addInsetBox(worldXBase + x + 0.5f, static_cast<float>(y) + 0.09f,
-                                worldZBase + z + 0.5f, 0.94f, 0.16f, 0.94f,
-                                baseColor, 0.0f, 0.28f, 16.0f);
-                    continue;
-                }
 
                 // Flower and GrassTuft blocks are legacy: ground cover is now
                 // real MagicaVoxel geometry (see Chunk::BuildFoliageMesh), so

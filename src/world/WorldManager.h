@@ -57,7 +57,6 @@ private:
     void RequestChunkLoads(int playerCX, int playerCZ);
     void ProcessCompletedMeshes(Renderer& renderer, int maxUploads);
     void UnloadDistantChunks(int playerCX, int playerCZ);
-    void GatherLights(const Camera& camera);
 
     Renderer& m_renderer;
 

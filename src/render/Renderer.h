@@ -26,9 +26,10 @@ struct Vertex {
     DirectX::XMFLOAT2 uv;       // 0..1 block texture coordinates
 };
 
-// A procedural light source placed by the world generator (glowing crystal,
-// lava pool, dungeon sconce...).  Chunks expose the ones they contain and the
-// WorldManager forwards the nearest ones to the renderer every frame.
+// A light source for the dynamic lighting pass.  The only dynamic light today
+// is the player's handheld torch, filled in directly by BeginFrame; the
+// constant buffer keeps room for more so emissive world content can be added
+// back cheaply.
 struct VoxelLight {
     DirectX::XMFLOAT3 position = {0.0f, 0.0f, 0.0f};
     float             radius   = 10.0f;
@@ -91,7 +92,6 @@ public:
     // Used by --shot for deterministic screenshots without desktop capture.
     bool SaveScreenshot(const std::wstring& path);
 
-    void SetPointLights(const std::vector<VoxelLight>& lights) { m_pointLights = lights; }
     void SetUnderground(bool underground) { m_underground = underground; }
     bool IsUnderground() const { return m_underground; }
 
@@ -160,8 +160,6 @@ private:
     ComPtr<ID3D11RasterizerState>  m_skyRasterizerState;
     ComPtr<ID3D11DepthStencilState> m_depthStencilState;
     ComPtr<ID3D11DepthStencilState> m_skyDepthStencilState;
-
-    std::vector<VoxelLight> m_pointLights;
 
     CBPerFrame    m_cb{};
     ChunkGPUData  m_cloudMesh;

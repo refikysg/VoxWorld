@@ -47,8 +47,6 @@ public:
         return m_heightMap[z * CHUNK_SIZE_X + x];
     }
 
-    const std::vector<VoxelLight>& GetLights() const { return m_lights; }
-
 private:
     int m_chunkX;
     int m_chunkZ;
@@ -76,7 +74,6 @@ private:
     int m_foliageCellX = 0x7FFFFFFF;
     int m_foliageCellZ = 0x7FFFFFFF;
 
-    std::vector<VoxelLight> m_lights;
     int m_maxHeight = 0;
 
     static int BlockIndex(int x, int y, int z) {
@@ -93,7 +90,6 @@ private:
     BlockType GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
     bool IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const;
-    void AddBlockLight(int wx, int wy, int wz, BlockType type);
     void SampleFoliage(const WorldNoise& worldNoise, int wx, int wz,
                        int maxY, int maxWaterY,
                        const WorldNoise::ColumnContext& ctx);

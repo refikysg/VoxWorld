@@ -10,14 +10,13 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
     int worldXBase = m_chunkX * CHUNK_SIZE_X;
     int worldZBase = m_chunkZ * CHUNK_SIZE_Z;
 
-    m_lights.clear();
     m_maxHeight = 0;
     m_foliage.clear();
     m_foliageCellX = WorldNoise::FloorDiv(worldXBase, FOLIAGE_CELL);
     m_foliageCellZ = WorldNoise::FloorDiv(worldZBase, FOLIAGE_CELL);
 
-    // Each column's terrain, cave and dungeon profile is evaluated once and
-    // reused for every vertical block in that column.
+    // Each column's terrain profile is evaluated once and reused for every
+    // vertical block in that column.
     for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
         int wz = worldZBase + z;
         for (int x = 0; x < CHUNK_SIZE_X; ++x) {
@@ -42,10 +41,10 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
 
                 BlockType block = worldNoise.GetBlockType(wx, y, wz, ctx);
 
-                // With caves and dungeons disabled nothing below the surface
-                // may be air.  A single stray pocket punched a see-through hole
-                // in a terrace wall (visible sky inside the cliff), so the
-                // interior is filled unconditionally instead of trusted.
+                // Nothing below the surface may be air.  A single stray pocket
+                // punched a see-through hole in a terrace wall (visible sky
+                // inside the cliff), so the interior is filled unconditionally
+                // instead of trusted.
                 if (block == BlockType::Air && y < maxY)
                     block = (y >= maxY - 3) ? BlockType::Dirt : BlockType::Stone;
 
@@ -53,9 +52,6 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
 
                 if (block != BlockType::Air && !IsDecoration(block)) {
                     highestSolid = (std::max)(highestSolid, y);
-                }
-                if (IsEmissiveBlock(block)) {
-                    AddBlockLight(wx, y, wz, block);
                 }
             }
 
@@ -432,23 +428,7 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
             // from real water ("blue to mimic water"), so they share the exact
             // fluid colour and the fluid shader.
             return {0.045f, 0.24f, 0.52f};
-        case BlockType::Lava:  return {1.00f, 0.36f, 0.06f}; // Molten orange
         case BlockType::Snow:  return {0.80f + n * 0.04f, 0.85f + n * 0.03f, 0.92f + n * 0.02f};
-        case BlockType::GlowCrystal: {
-            return {0.45f, 0.90f, 1.00f};
-        }
-        case BlockType::GlowMushroom: {
-            // A small palette of bioluminescent caps (teal, azure, violet,
-            // acid green) keeps a mushroom grove from looking cloned.
-            static const XMFLOAT3 caps[4] = {
-                {0.35f, 0.95f, 0.70f}, {0.30f, 0.72f, 1.00f},
-                {0.68f, 0.50f, 1.00f}, {0.68f, 0.95f, 0.38f}
-            };
-            return caps[ColorHash(wx, wy, wz) & 3u];
-        }
-        case BlockType::MossCarpet: {
-            return {0.16f + n * 0.03f, 0.38f + n * 0.05f, 0.14f + n * 0.03f};
-        }
         case BlockType::Wood: {
             return {0.33f + n * 0.035f, 0.23f + n * 0.025f, 0.13f + n * 0.02f};
         }
@@ -492,49 +472,8 @@ float Chunk::GetBlockMaterial(BlockType type) {
         // from.  Cube World does the same: you cannot tell visually, you find
         // out by walking on it.
         case BlockType::WaterSolid:  return 1.0f;
-        case BlockType::Lava:
-        case BlockType::GlowCrystal:
-            return 2.0f; // emissive
-        // GlowMushroom is emitted as explicit inset geometry with mixed
-        // materials, and MossCarpet/Flower are ordinary lit props.
         default:                     return 0.0f;
     }
-}
-
-void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
-    // A handful of lights per chunk is plenty; nearby chunks supply the rest.
-    // Deduplicate so a lava pool does not spam the constant buffer.
-    // Integer distance keeps this cheap: it runs for every emissive voxel.
-    for (const VoxelLight& existing : m_lights) {
-        const int dx = static_cast<int>(existing.position.x) - wx;
-        const int dy = static_cast<int>(existing.position.y) - wy;
-        const int dz = static_cast<int>(existing.position.z) - wz;
-        if (dx * dx + dy * dy + dz * dz < 9) return;
-    }
-    if (m_lights.size() >= 28) return;
-
-    VoxelLight light;
-    light.position = {static_cast<float>(wx) + 0.5f,
-                      static_cast<float>(wy) + 0.5f,
-                      static_cast<float>(wz) + 0.5f};
-    if (type == BlockType::GlowCrystal) {
-        light.color = {0.32f, 0.74f, 1.00f};
-        light.radius = 10.0f;
-        light.intensity = 1.40f;
-    } else if (type == BlockType::GlowMushroom) {
-        static const XMFLOAT3 caps[4] = {
-            {0.30f, 1.00f, 0.66f}, {0.26f, 0.72f, 1.00f},
-            {0.68f, 0.46f, 1.00f}, {0.64f, 1.00f, 0.34f}
-        };
-        light.color = caps[ColorHash(wx, wz, 17) & 3u];
-        light.radius = 8.0f;
-        light.intensity = 1.05f;
-    } else {
-        light.color = {1.00f, 0.36f, 0.10f};
-        light.radius = 10.0f;
-        light.intensity = 1.40f;
-    }
-    m_lights.push_back(light);
 }
 
 bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {

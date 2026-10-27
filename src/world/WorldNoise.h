@@ -15,11 +15,7 @@ enum class BlockType : uint8_t {
     Sand,
     Gravel,
     Water,
-    Lava,
     Snow,
-    GlowCrystal,
-    GlowMushroom,
-    MossCarpet,
     Wood,
     Leaves,
     PineLeaves,
@@ -34,22 +30,14 @@ enum class BlockType : uint8_t {
 
 // Small decorative blocks that occupy an otherwise empty voxel but are drawn
 // as inset props.  They must never occlude neighbouring faces or ambient
-// occlusion, otherwise caves and forest floors develop holes.
+// occlusion, otherwise forest floors develop holes.
 inline bool IsDecoration(BlockType type) {
-    return type == BlockType::GlowCrystal ||
-           type == BlockType::GlowMushroom || type == BlockType::MossCarpet ||
-           type == BlockType::Flower || type == BlockType::GrassTuft;
-}
-
-inline bool IsEmissiveBlock(BlockType type) {
-    return type == BlockType::Lava || type == BlockType::GlowCrystal ||
-           type == BlockType::GlowMushroom;
+    return type == BlockType::Flower || type == BlockType::GrassTuft;
 }
 
 // Soft, non-solid plants.  They are visual only and may be walked through.
 inline bool IsPlant(BlockType type) {
-    return type == BlockType::MossCarpet || type == BlockType::Flower ||
-           type == BlockType::GrassTuft;
+    return type == BlockType::Flower || type == BlockType::GrassTuft;
 }
 
 // Swimmable water: the player swims through it instead of standing on it.
@@ -81,23 +69,6 @@ struct WorldNoise {
     FastNoiseLite riverWarp;
     FastNoiseLite riverWidthNoise;
 
-    // Cave systems.  Two 3D fields intersected form the classic "noodle"
-    // tunnels; the remaining fields add chambers, width variation and
-    // surface entrances.
-    FastNoiseLite caveNoise1;
-    FastNoiseLite caveNoise2;
-    FastNoiseLite caveRadiusNoise;
-    FastNoiseLite caveMaskNoise;
-    FastNoiseLite caveEntranceNoise;
-    FastNoiseLite caveCavernNoise;
-
-    // Veloren-style underground regions.  A broad 2D field divides the cave
-    // network into ecological zones (mossy grottoes, mushroom forests,
-    // crystal vaults and ember depths) and a small 2D field clusters props
-    // into patches instead of scattering them evenly.
-    FastNoiseLite caveBiomeNoise;
-    FastNoiseLite cavePatchNoise;
-
     static constexpr int   SEA_LEVEL    = 46;
     // Global water baseline (Cube World's Y_water).  At or below this level a
     // water column is real, swimmable water; above it the same column is a
@@ -122,10 +93,6 @@ struct WorldNoise {
     // SEA_LEVEL disappear and the terrain simply continues.  Beaches that
     // existed only because of the waterline are dropped as well.
     static inline bool  ENABLE_WATER     = false;
-    // Caves are off: the underground is solid rock and no cave mouths are cut
-    // into the surface.  The system remains intact below and returns
-    // immediately while this is false.
-    static inline bool  ENABLE_CAVES     = false;
     static constexpr float TERRACE_STEP = 1.0f;
 
     int m_seed = 1337;
@@ -167,58 +134,6 @@ struct WorldNoise {
         riverWidthNoise.SetFractalOctaves(2);
         riverWidthNoise.SetSeed(seed + 280);
 
-        // 4. Caves.
-        // Y is stretched so noodle tunnels stay walkable instead of becoming
-        // vertical chimneys.  Slightly different frequencies keep the two
-        // fields from lining up into a regular lattice.
-        caveNoise1.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveNoise1.SetFrequency(0.0100f);
-        caveNoise1.SetFractalType(FastNoiseLite::FractalType_FBm);
-        caveNoise1.SetFractalOctaves(2);
-        caveNoise1.SetSeed(seed + 301);
-
-        caveNoise2.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveNoise2.SetFrequency(0.0105f);
-        caveNoise2.SetFractalType(FastNoiseLite::FractalType_FBm);
-        caveNoise2.SetFractalOctaves(2);
-        caveNoise2.SetSeed(seed + 302);
-
-        // Width modulation: makes tunnels pinch and swell naturally.
-        caveRadiusNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveRadiusNoise.SetFrequency(0.0180f);
-        caveRadiusNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-        caveRadiusNoise.SetFractalOctaves(2);
-        caveRadiusNoise.SetSeed(seed + 305);
-
-        // Large clusters make sure caves appear as connected systems.
-        caveMaskNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveMaskNoise.SetFrequency(0.0035f);
-        caveMaskNoise.SetSeed(seed + 303);
-
-        // Breaches through the surface.
-        caveEntranceNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveEntranceNoise.SetFrequency(0.0065f);
-        caveEntranceNoise.SetSeed(seed + 304);
-
-        // Big cheese caverns / underground halls.
-        caveCavernNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveCavernNoise.SetFrequency(0.0200f);
-        caveCavernNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-        caveCavernNoise.SetFractalOctaves(2);
-        caveCavernNoise.SetFractalGain(0.45f);
-        caveCavernNoise.SetSeed(seed + 306);
-
-        // 5. Underground biomes / environmental storytelling.
-        caveBiomeNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        caveBiomeNoise.SetFrequency(0.0050f);
-        caveBiomeNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-        caveBiomeNoise.SetFractalOctaves(2);
-        caveBiomeNoise.SetFractalGain(0.45f);
-        caveBiomeNoise.SetSeed(seed + 311);
-
-        cavePatchNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-        cavePatchNoise.SetFrequency(0.045f);
-        cavePatchNoise.SetSeed(seed + 312);
     }
 
     // -----------------------------------------------------------------------
@@ -477,193 +392,8 @@ struct WorldNoise {
         return { height, waterHeight, riverFactor, slope, mountain, solidWater };
     }
 
-    // -----------------------------------------------------------------------
-    // Caves
-    // -----------------------------------------------------------------------
-    struct CaveColumn {
-        bool  active;
-        float cluster;
-        float entrance;
-        float biome;
-    };
-
-    CaveColumn GetCaveColumn(float wx, float wz) const {
-        if (!ENABLE_CAVES) {
-            // Inactive column: ProbeCave and SampleCaveDecor both bail out
-            // immediately, and this also skips three noise evaluations.
-            return { false, 0.0f, 0.0f, 0.0f };
-        }
-        float cluster = caveMaskNoise.GetNoise(wx, wz);
-        float entrance = caveEntranceNoise.GetNoise(wx, wz);
-        float biome = caveBiomeNoise.GetNoise(wx, wz);
-        return { cluster > 0.28f, cluster, entrance, biome };
-    }
-
-    // -----------------------------------------------------------------------
-    // Veloren-inspired cave ecology.  Biome selection is driven by the same
-    // broad noise field that shapes the cave system, then filtered by depth:
-    // damp mossy grottoes near the surface, glowing mushroom forests in the
-    // middle, crystal vaults deeper down and hot ember chambers at the bottom.
-    // -----------------------------------------------------------------------
-    enum class CaveBiome : uint8_t { Barren, Mossy, Mushroom, Crystal, Ember };
-
-    CaveBiome GetCaveBiome(float wx, float wy, float wz, const TerrainSample& ts,
-                           const CaveColumn& col) const {
-        if (!col.active) return CaveBiome::Barren;
-        (void)wx; (void)wz;
-        float depth = ts.height - wy;
-        if (depth < 2.0f) return CaveBiome::Barren;
-
-        // Keep the four ecological bands readable: each one owns a distinct
-        // depth band, with the biome field selecting whether that band is
-        // fertile, crystalline or barren.
-        if (depth > 34.0f) return CaveBiome::Ember;
-        if (depth > 14.0f && col.biome > 0.40f) return CaveBiome::Crystal;
-        if (depth < 24.0f && col.biome > 0.0f) return CaveBiome::Mossy;
-        if (depth > 4.0f && col.biome > -0.15f) return CaveBiome::Mushroom;
-        return CaveBiome::Barren;
-    }
-
-    // Small clustered props instead of per-voxel sprinkles.  The patch field
-    // decides where a "grove" or "crystal pocket" sits; the integer hash makes
-    // individual props inside it irregular.
-    bool DecorPatch(float wx, float wz, float threshold) const {
-        float n = cavePatchNoise.GetNoise(wx, wz);
-        return n > threshold;
-    }
-
-    enum class CaveHit : uint8_t { None, Air, Crystal };
-
-    CaveHit ProbeCave(float wx, float wy, float wz, const CaveColumn& col,
-                      float terrainHeight, float riverFactor) const {
-        if (!ENABLE_CAVES) return CaveHit::None;
-        if (!col.active) return CaveHit::None;
-        if (wy <= 2.0f || wy > terrainHeight + 1.0f) return CaveHit::None;
-
-        // Keep the riverbed watertight.
-        if (riverFactor > 0.06f && wy > terrainHeight - 5.0f) return CaveHit::None;
-
-        constexpr float Y_STRETCH = 1.45f;
-        float c1 = caveNoise1.GetNoise(wx, wy * Y_STRETCH, wz);
-        float c2 = caveNoise2.GetNoise(wx, wy * Y_STRETCH, wz);
-        float tunnelDist = c1 * c1 + c2 * c2;
-
-        float radiusN = caveRadiusNoise.GetNoise(wx * 0.85f, wy * 1.10f, wz * 0.85f);
-        float radiusSq = 0.016f + (radiusN * 0.5f + 0.5f) * 0.020f;
-
-        bool deep = wy < terrainHeight - 7.0f;
-
-        // Large cave halls: broad, irregular chambers that break up the
-        // noodle-tunnel repetition and create vertical drama.
-        if (deep) {
-            float cavern = caveCavernNoise.GetNoise(wx, wy, wz);
-            if (cavern > 0.54f) return CaveHit::Air;
-        }
-
-        if (tunnelDist < radiusSq) {
-            // Near the surface, allow more tunnels to breach than before,
-            // but keep the opening localised to entrance-noise peaks.  A
-            // fully permissive check turned entire regions into open-pit
-            // chasms; a low positive threshold gives more cave mouths
-            // without shredding the landscape.
-            if (wy > terrainHeight - 5.0f && col.entrance < 0.12f) return CaveHit::None;
-            return CaveHit::Air;
-        }
-
-        // Rare glowing crystal seams embedded in the tunnel walls.
-        if (deep && tunnelDist < radiusSq * 1.12f) {
-            uint32_t h = Hash3(static_cast<int>(std::floor(wx)),
-                               static_cast<int>(std::floor(wy)),
-                               static_cast<int>(std::floor(wz)),
-                               static_cast<uint32_t>(m_seed) + 0x51EDu);
-            if ((h % 173u) == 0u) return CaveHit::Crystal;
-        }
-
-        return CaveHit::None;
-    }
-
-    // -----------------------------------------------------------------------
-    // Cave props.  Veloren grows whole mushroom forests and crystal clusters
-    // on cave floors; at voxel scale the readable version is a glowing cap
-    // with a stem, thick moss carpets, crystal pockets, ember pools and the
-    // occasional stalactite.  Props are placed only on cave *floors* (a solid
-    // block underneath) so they never float in a tunnel.
-    // -----------------------------------------------------------------------
-    BlockType SampleCaveDecor(int wx, int wy, int wz, const CaveColumn& col,
-                              const TerrainSample& ts) const {
-        if (!ENABLE_CAVES) return BlockType::Air;
-        if (!col.active || wy < 4 || wy > 240) return BlockType::Air;
-        // Keep cave props well below the surface.  Moss carpets and glowing
-        // mushrooms placed right at a cave mouth looked like dark shards
-        // scattered across the grass from above.
-        if (wy > static_cast<int>(ts.height) - 8) return BlockType::Air;
-
-        uint32_t h = Hash3(wx, wy, wz, static_cast<uint32_t>(m_seed) + 0xC0DEu);
-
-        // Sparse hanging stone teeth, attached to the ceiling.
-        if ((h & 31u) == 0u) {
-            CaveHit above = ProbeCave(static_cast<float>(wx), static_cast<float>(wy + 1),
-                                      static_cast<float>(wz), col, ts.height, ts.riverFactor);
-            if (above == CaveHit::None && wy + 1 <= static_cast<int>(ts.height))
-                return BlockType::Stone;
-        }
-
-        CaveBiome biome = GetCaveBiome(static_cast<float>(wx), static_cast<float>(wy),
-                                       static_cast<float>(wz), ts, col);
-
-        // Crystal vaults also grow downward from the ceiling: hanging
-        // clusters light the chamber from above and reward looking up.
-        if (biome == CaveBiome::Crystal && (h & 31u) == 0u) {
-            CaveHit above = ProbeCave(static_cast<float>(wx), static_cast<float>(wy + 1),
-                                      static_cast<float>(wz), col, ts.height, ts.riverFactor);
-            if (above == CaveHit::None && wy + 1 <= static_cast<int>(ts.height))
-                return BlockType::GlowCrystal;
-        }
-
-        // Only a fraction of the cave volume performs the extra floor probe.
-        if ((h & 1u) != 0u) return BlockType::Air;
-        CaveHit below = ProbeCave(static_cast<float>(wx), static_cast<float>(wy - 1),
-                                  static_cast<float>(wz), col, ts.height, ts.riverFactor);
-        if (below != CaveHit::None || wy - 1 <= 2) return BlockType::Air;
-
-        const float fwx = static_cast<float>(wx);
-        const float fwz = static_cast<float>(wz);
-
-        switch (biome) {
-            case CaveBiome::Mossy: {
-                // A soft green carpet, with small glowing mushrooms tucked in
-                // the damper corners and occasional mirror-still puddles.
-                if ((h % 53u) == 0u) return BlockType::Water;
-                if ((h % 100u) < 66u) return BlockType::MossCarpet;
-                if ((h % 31u) == 0u) return BlockType::GlowMushroom;
-                break;
-            }
-            case CaveBiome::Mushroom: {
-                if (DecorPatch(fwx, fwz, 0.05f) && (h % 100u) < 55u)
-                    return BlockType::GlowMushroom;
-                if ((h % 91u) == 0u) return BlockType::MossCarpet;
-                break;
-            }
-            case CaveBiome::Crystal: {
-                if (DecorPatch(fwx, fwz, 0.18f) && (h % 100u) < 52u)
-                    return BlockType::GlowCrystal;
-                break;
-            }
-            case CaveBiome::Ember: {
-                if (DecorPatch(fwx, fwz, 0.30f) && (h % 100u) < 45u)
-                    return BlockType::Lava;
-                if ((h % 100u) < 12u) return BlockType::DeepStone;
-                break;
-            }
-            default:
-                break;
-        }
-        return BlockType::Air;
-    }
-
     struct ColumnContext {
         TerrainSample terrain;
-        CaveColumn    cave;
     };
 
     ColumnContext GetColumnContext(float wx, float wz) const {
@@ -678,8 +408,6 @@ struct WorldNoise {
     ColumnContext GetColumnContextAt(int ix, int iz) const {
         ColumnContext ctx;
         ctx.terrain = GetTerrainSampleCached(ix, iz);
-        ctx.cave = GetCaveColumn(static_cast<float>(ix) + 0.5f,
-                                 static_cast<float>(iz) + 0.5f);
         return ctx;
     }
 
@@ -732,31 +460,11 @@ struct WorldNoise {
             static_cast<int>(std::clamp(ts.waterHeight, 0.0f, 255.0f));
 
         if (wy <= maxY) {
-            CaveHit hit = ProbeCave(static_cast<float>(wx), static_cast<float>(wy),
-                                    static_cast<float>(wz), ctx.cave,
-                                    ts.height, ts.riverFactor);
-            if (hit == CaveHit::Air) {
-                // Cave props are only evaluated on cave-floor cells, so they
-                // read as growth and pools rather than floating clutter.
-                BlockType prop = SampleCaveDecor(wx, wy, wz, ctx.cave, ts);
-                return prop;
-            }
-
-            BlockType base = SurfaceBlock(wx, wy, wz, ts);
-            if (hit == CaveHit::Crystal) return BlockType::GlowCrystal;
-            return base;
+            return SurfaceBlock(wx, wy, wz, ts);
         }
 
         if (ENABLE_WATER) {
         if (wy <= maxWaterY) {
-            // Never float a water column over a cave breach.  The old pass
-            // trusted the column height even when the top block had been
-            // carved away, producing sheets of water in mid-air.
-            CaveHit support = ProbeCave(static_cast<float>(wx),
-                                        static_cast<float>(maxY),
-                                        static_cast<float>(wz), ctx.cave,
-                                        ts.height, ts.riverFactor);
-            if (support == CaveHit::Air) return BlockType::Air;
             // Above the global baseline the column is a walkable blue block,
             // not swimmable fluid.
             return ts.solidWater ? BlockType::WaterSolid : BlockType::Water;

@@ -646,15 +646,6 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.lightPos[lightCount]   = XMFLOAT4(torchPos.x, torchPos.y, torchPos.z, torchRadius);
     cb.lightColor[lightCount] = XMFLOAT4(1.00f, 0.58f, 0.28f, torchIntensity);
     ++lightCount;
-
-    for (const VoxelLight& light : m_pointLights) {
-        if (lightCount >= MAX_POINT_LIGHTS) break;
-        cb.lightPos[lightCount] = XMFLOAT4(light.position.x, light.position.y,
-                                           light.position.z, light.radius);
-        cb.lightColor[lightCount] = XMFLOAT4(light.color.x, light.color.y,
-                                             light.color.z, light.intensity);
-        ++lightCount;
-    }
     cb.lightCount = lightCount;
 
     m_cb = cb;
