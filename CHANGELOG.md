@@ -26,6 +26,12 @@ Version and dates are placeholders until the first tagged release; update
 - Baked canopy shade under tree footprints (skylight only), so trees ground
   themselves instead of floating on uniformly lit grass.
 - Console scripts: `--cmd="time 22 | torch"` chains commands with `|`.
+- Procedural foliage: every model is generated at startup instead of being
+  baked from a MagicaVoxel pack.  45 models across trees (4 sizes, 4 variants
+  each), stumps, bushes, grass, blooming grass, four flower colours, six plants
+  (rose, mushroom, blooms, droopy), four corn stages and four rocks.  Crowns
+  use tiered rounded-square layers with horizontal colour bands; there is no
+  external art, no bake step, and no third-party art licence.
 
 ### Changed
 
@@ -50,6 +56,8 @@ Version and dates are placeholders until the first tagged release; update
 
 ### Removed
 
+- The MagicaVoxel foliage pack: `assets/`, `tools/bake_foliage.py` and the
+  generated `src/world/FoliageAssets.h`.  All models are now procedural.
 - The runtime art-preset switcher (`/preset`, `--preset=`, `Presets.*`,
   `BlockPalette::Version` and the incremental palette remesh).  The chosen
   look is now fixed in the code.

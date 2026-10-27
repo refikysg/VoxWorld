@@ -178,7 +178,7 @@ void Chunk::SampleFoliage(const TerrainGenerator& terrain, int wx, int wz,
     uint8_t treeYaw = 0;
     Foliage::Model treeModel = Foliage::PickTreeModel(treeCellX, treeCellZ,
                                                       ts.height, treeYaw);
-    if (treeModel != Foliage::Model_Count) {
+    if (treeModel != Foliage::kNoModel) {
         uint32_t cellHash = static_cast<uint32_t>(treeCellX) * 0x9E3779B1u ^
                             static_cast<uint32_t>(treeCellZ) * 0x85EBCA77u;
         cellHash ^= cellHash >> 15;
@@ -196,7 +196,7 @@ void Chunk::SampleFoliage(const TerrainGenerator& terrain, int wx, int wz,
     uint8_t yaw = 0;
     float tint = 1.0f;
     Foliage::Model model = Foliage::PickSurfaceModel(wx, wz, ts.height, yaw, tint);
-    if (model == Foliage::Model_Count) return;
+    if (model == Foliage::kNoModel) return;
 
     // Only decorate natural ground, and only with things that belong there:
     // vegetation on grass, rocks on grass/gravel.

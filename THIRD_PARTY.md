@@ -5,21 +5,12 @@ here.  See each entry for its source and terms.
 
 ## Art
 
-### Voxel Foliage Asset Pack
+There is no third-party art.  All foliage models (trees, bushes, grass,
+flowers, plants, corn, rocks) and all block textures are generated
+procedurally in code:
 
-- **Author:** [Mango Voxel](https://mangovoxel.itch.io)
-- **Source:** <https://mangovoxel.itch.io/voxelfoliage>
-- **Used for:** all 32 models under `assets/foliage/vox/` — 4 bushes, 4 corn
-  stages, 4 flowers, 5 grasses, 6 plants, 4 rocks, 4 tree sizes and the tree
-  stump that ships with the download.  They are baked into
-  `src/world/FoliageAssets.h` and compiled into the game; the per-file
-  inventory is in `assets/README.md`.
-- **Terms:** the pack is offered as a free / "name your own price" download.
-  The pack page is the authoritative source for its usage terms; check it
-  before redistributing the models or a build that contains them.
-
-The `.vox` sources were edited with [MagicaVoxel](https://ephtracy.github.io/)
-(not distributed with this project).
+- `src/world/FoliageModels.cpp` — voxel models, generated at startup
+- `src/render/TextureAtlas.cpp` — the block texture array, generated at startup
 
 ## Code
 

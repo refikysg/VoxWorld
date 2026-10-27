@@ -45,13 +45,13 @@ origin v0.2.0`).
 4. **QA tooling** — `WorldProbe` and `ChunkCheck` are opt-in
    (`-DVOX_BUILD_QA_TOOLS=ON`), build into `build/qa/<config>/`, and are
    excluded from the default build.
-5. **Assets** — the 32 `.vox` sources now live in `assets/foliage/vox/`
-   (previously only on the Desktop).  `tools/bake_foliage.py` defaults to them
-   and reproduces `FoliageAssets.h` byte-for-byte.
-6. **Attribution** — `THIRD_PARTY.md` plus a per-file inventory in
-   `assets/README.md`.  All 32 models are byte-identical to Mango Voxel's
-   Voxel Foliage Asset Pack folder; the tree stump is a pack extra that the
-   itch page does not list.
+5. **Procedural foliage** — the original MagicaVoxel pack (32 `.vox` files,
+   baker and generated header) has been removed.  Every tree, bush, grass tuft,
+   flower, plant, corn stage and rock is now generated at startup by
+   `src/world/FoliageModels.cpp` from fixed seeds; there are no external art
+   files and no third-party art terms.
+6. **Attribution** — `THIRD_PARTY.md` now lists only FastNoiseLite.  The old
+   pack attribution and `assets/README.md` are gone with the assets.
 7. **Versioning and branches** — `VERSION`, `CHANGELOG.md`, version in the
    window title, `v0.1.0` tag, old `main` preserved as `legacy`.
 
@@ -65,11 +65,10 @@ src/
   core/      ThreadPool.h
   render/    Renderer.*, Shaders.h, TextureAtlas.cpp
   world/     BlockType.h, BlockPalette.*, TerrainGenerator.*,
-             Chunk.*, ChunkMesh.cpp, Foliage.*, FoliageAssets.h,
+             Chunk.*, ChunkMesh.cpp, Foliage.*, FoliageModels.*,
              WorldManager.*
   third_party/FastNoiseLite.h
-assets/foliage/vox/    32 .vox sources (bake input only)
-tools/                 WorldProbe.cpp, ChunkCheck.cpp, bake_foliage.py
+tools/                 WorldProbe.cpp, ChunkCheck.cpp, LightCheck.cpp
 ```
 
 Full module map and invariants: [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -122,7 +121,9 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 3. Generation is a pure function of position + seed.  **Any cache of terrain
    samples must be per thread** — a shared memo is what caused the hole bug.
 4. Foliage is owned by the 16-block cell containing its minimum corner.
-5. `bake_foliage.py` output must be committed with any `.vox` change.
+5. The procedural model library is deterministic: fixed seeds only, no
+   `std::random_device`, no per-run variation.  Chunk seams and `ChunkCheck`
+   depend on it.
 
 ---
 
@@ -132,10 +133,15 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
   walking or swimming.  This is the largest missing feature.
 - **Terrace risers** can read as dark slits from just below an edge.  They are
   steps, not holes; `AO_TABLE` in `ChunkMesh.cpp` is the dial if it bothers.
-- **Asset terms.**  The pack page offers a free / name-your-own-price download
-  but publishes no explicit licence text.  The repo is private; confirm
-  redistribution rights with Mango Voxel before making it public.
-- **Corn models** are baked but never placed by `PickSurfaceModel`.
+- **Asset terms.**  Resolved: there is no third-party art any more.  The
+  MagicaVoxel pack, its baker and the generated header were removed; all models
+  are procedural, so the repository can be published without an art licence.
+- **Corn models** are generated but never placed by `PickSurfaceModel`.  Four
+  growth stages exist in the library; adding a farm biome is a placement
+  change.
+- **Procedural detail.**  The generated crowns hold the old silhouette and
+  palette, but a hand-authored model can still carry more small detail.  Add it
+  in `FoliageModels.cpp` rather than reintroducing a model importer.
 - **Screenshot comparisons** are not pixel-exact: the day/night cycle advances
   with real frame time.  Use a tolerance or compare structure.
 - Git prints `LF will be replaced by CRLF` on commits; harmless (autocrlf).
@@ -153,8 +159,8 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 | `ChunkCheck` 8 threads | 0 mismatches × 20 runs |
 | `ChunkCheck` 16 threads | 0 mismatches × 12 runs |
 | `--headless --tour` | 8/8 frames written |
-| `bake_foliage.py` from `assets/` | reproduces header byte-for-byte |
-| Repo assets vs pack folder | 32/32 SHA-256 match |
+| `LightCheck` | `checks=41 failures=0` |
+| Procedural foliage + `ChunkCheck` 8 threads | `mismatched_blocks=0` after the pack was deleted |
 
 ---
 
@@ -167,7 +173,7 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 
 ---
 
-## 9. Voxel lighting refactor (uncommitted, 2026-10-27 later session)
+## 9. Voxel lighting refactor (2026-10-27 later sessions)
 
 ### What changed
 
@@ -223,6 +229,16 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
   what the old `cinematic` preset produced (verified pixel-for-pixel against
   its render).  `BlockPalette` stays data-driven (`Palette` + `Color(palette,
   ...)`) so retuning is one table.
+- **Procedural foliage.**  `src/world/FoliageModels.cpp` replaces the baked
+  MagicaVoxel header.  It builds 45 models at startup: 4 variants of each of
+  the four tree sizes, 2 stumps, 4 bushes, 2 grasses, 3 blooming grasses,
+  4 flowers, 6 plants (rose, mushroom, orange/white blooms, purple/yellow
+  droopy), 4 corn stages and 4 rocks.  Trees are tiered rounded-square crowns
+  with horizontal colour bands, a root flare and a 2-5 voxel trunk.  Public
+  API: `Foliage::Models()` / `ModelAt` / `PickVariant(Kind, hash)`, with
+  `Model` now an index and `kNoModel` the sentinel.  `WorldManager` warms the
+  library before starting workers.  `assets/`, `tools/bake_foliage.py` and
+  `FoliageAssets.h` are deleted; `THIRD_PARTY.md` has no art section.
 
 ### Verification (this working tree)
 
@@ -237,6 +253,7 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 | Console `--cmd="/time 18"` / `/light` / `/torch` | command output and placement verified in screenshots |
 | Baked cinematic look | matches the old `cinematic` preset render (299/1.44M px differ, drifting clouds only) |
 | Scripted chain `--cmd="time 22 \| torch"` | runs both; verified |
+| Procedural foliage | build + `LightCheck` + `ChunkCheck 8` + `--tour` after deleting the pack |
 | Docs screenshots | `docs/lighting/{day,sunset,night-torch}.png`, `docs/console.png` |
 
 ### Known gaps
@@ -265,4 +282,5 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 5. Fog / AO / canopy shade.
 6. Console overlay + commands.
 7. Cinematic look baked in (palette table + `Look constants`).
-8. Docs.
+8. Procedural foliage (`FoliageModels.*`, delete assets/baker/header).
+9. Docs.

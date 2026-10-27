@@ -7,9 +7,9 @@ A minimal, high-performance C++20 infinite voxel terrain engine built with
 pipeline**.
 
 The world is a terraced voxel landscape: flat one-block plateaus, rolling
-plains, rounded ridges and snow-capped mountains, covered in MagicaVoxel trees,
-grass, flowers and rocks.  Everything is generated procedurally — no external
-textures, models or shader files.
+plains, rounded ridges and snow-capped mountains, covered in procedural voxel
+trees, grass, flowers and rocks.  Everything is generated procedurally — no
+external textures, models or shader files.
 
 ---
 
@@ -28,11 +28,15 @@ textures, models or shader files.
     so biome edges are gradients instead of hard lines.
   - Large climate patches drift grass from deep forest green through vivid
     meadow to dry golden savanna.
-- **Voxel foliage:**
+- **Procedural voxel foliage:**
   - Trees grow on a 12-block lattice (small, medium, large and XL broadleaf,
     plus stumps); crowns are closed and never cross their cell.
-  - Grass tufts, blooming grass, flowers, plants, bushes and rocks are placed
-    per column on grass (rocks also on gravel).
+  - Grass tufts, blooming grass, flowers, plants, bushes, corn and rocks are
+    placed per column on grass (rocks also on gravel).
+  - Every model is generated at startup from a fixed seed in
+    `src/world/FoliageModels.cpp` — no external models, no bake step, no art
+    licences.  There are four variants of each tree size and four rock shapes,
+    plus six plant types and four flower colours.
   - Props are rigid, so a model is only placed where its whole footprint sits
     on flat ground; near/far LOD drops small props but never rescales.
 - **Cinematic art direction:** deep, slightly desaturated palette, low
@@ -289,32 +293,23 @@ development-only.
 
 ## Assets
 
-Everything needed to build, run and regenerate the art is in this repository —
-there are no external folders or downloads.
+The game ships with **no external art files at all**.  Everything is generated
+in code:
 
 | Asset | Location | Loaded at runtime? |
 |---|---|---|
-| MagicaVoxel foliage sources (32 `.vox`) | `assets/foliage/vox/` | No — bake input only |
-| Baked foliage models | `src/world/FoliageAssets.h` | Yes, compiled into the exe |
+| Foliage models (trees, bushes, grass, flowers, plants, corn, rocks) | `src/world/FoliageModels.cpp` | Generated at startup |
 | Block textures (11 x 16x16 slices) | `src/render/TextureAtlas.cpp` | Generated at startup |
 | Shaders (HLSL) | `src/render/Shaders.h` | Compiled at startup |
 
-To change a tree, flower or rock, edit the `.vox` file under `assets/`, then
-regenerate the header:
+To change a tree, flower or rock, edit the corresponding `MakeTree` /
+`MakeFlower` / `MakeRock` function in `src/world/FoliageModels.cpp`.  The models
+are plain voxel grids plus an ABGR palette, so the change is immediate on the
+next build.  The library is deterministic: every run produces the same models,
+which is what lets chunk workers agree at seams and `ChunkCheck` stay stable.
 
-```powershell
-python tools/bake_foliage.py
-```
-
-The baker defaults to `assets/foliage/vox`; pass another directory as the
-first argument to bake a different pack.  It writes
-`src/world/FoliageAssets.h`, which is the only foliage file the game reads.
-
-The foliage models come from the **Voxel Foliage Asset Pack** by
-[Mango Voxel](https://mangovoxel.itch.io) and are used under that pack's terms.
-The per-file inventory in [assets/README.md](assets/README.md) lists every
-model and its pack category; [THIRD_PARTY.md](THIRD_PARTY.md) lists every
-third-party asset and library with its source and licence.
+The repo contains no third-party art.  [THIRD_PARTY.md](THIRD_PARTY.md) lists
+the one remaining third-party component, FastNoiseLite.
 
 ---
 
@@ -329,15 +324,12 @@ VoxWorld/
 |-- LICENSE                     # MIT License
 |-- README.md                   # Project documentation
 |-- ARCHITECTURE.md             # Module map, invariants, QA workflow
-|-- THIRD_PARTY.md              # Third-party assets and libraries, with terms
+|-- THIRD_PARTY.md              # Third-party libraries, with terms
 |-- .gitignore
-|-- assets/
-|   `-- foliage/vox/            # MagicaVoxel source models (bake input only)
 |-- tools/
 |   |-- WorldProbe.cpp          # Headless terrain probe (console target)
 |   |-- ChunkCheck.cpp          # Multi-threaded generator/mesher consistency check
-|   |-- LightCheck.cpp          # Voxel light model + chunk integration check
-|   `-- bake_foliage.py         # Regenerates world/FoliageAssets.h from assets/
+|   `-- LightCheck.cpp          # Voxel light model + chunk integration check
 `-- src/
     |-- app/
     |   |-- Main.cpp            # Win32 entry point, raw input, QA modes
@@ -359,8 +351,8 @@ VoxWorld/
     |   |-- ChunkMesh.cpp       # Face culling, AO, smooth light, vertex emission
     |   |-- VoxelLight.h/.cpp   # Two-channel 0..15 light model and flood fill
     |   |-- WorldBlocks.h       # Copy-on-write placed/broken block overlay
-    |   |-- Foliage.h/.cpp      # MagicaVoxel prop placement and meshing
-    |   |-- FoliageAssets.h     # GENERATED by tools/bake_foliage.py
+    |   |-- Foliage.h/.cpp      # Prop placement, scaling and voxel meshing
+    |   |-- FoliageModels.h/.cpp # Procedural tree/bush/grass/flower/rock models
     |   `-- WorldManager.h/.cpp # Chunk streaming, worker dispatch, GPU upload, edits
     `-- third_party/
         `-- FastNoiseLite.h     # Single-header procedural noise library
@@ -449,7 +441,6 @@ The current `0.1.0` / 2026-10-27 values are placeholders for the first cut.
 
 The source code is licensed under the [MIT License](LICENSE).
 
-Third-party content keeps its own terms: the foliage models are from the
-**Voxel Foliage Asset Pack** by [Mango Voxel](https://mangovoxel.itch.io), and
-FastNoiseLite is MIT by Jordan Peck (Auburn).  See
-[THIRD_PARTY.md](THIRD_PARTY.md) for the complete list.
+All game art (foliage models and block textures) is generated procedurally in
+this repository, so there is no third-party art to attribute.  FastNoiseLite is
+MIT by Jordan Peck (Auburn); see [THIRD_PARTY.md](THIRD_PARTY.md).

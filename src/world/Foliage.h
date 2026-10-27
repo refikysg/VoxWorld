@@ -1,13 +1,12 @@
 #pragma once
 
-// Runtime side of the MagicaVoxel foliage pack.
+// Runtime side of the procedural foliage library.
 //
-// The models themselves are baked into FoliageAssets.h by
-// tools/bake_foliage.py.  This header declares the small helpers the world
-// generators and renderer share: model ids, footprint sizing, and a function
-// that turns a model into engine vertices.
+// Models are generated deterministically at startup (see FoliageModels.h) and
+// shared read-only by the chunk workers.  This header declares the placement
+// helpers and the function that turns one model into engine vertices.
 
-#include "FoliageAssets.h"
+#include "FoliageModels.h"
 #include "Renderer.h"
 
 #include <vector>
@@ -17,7 +16,7 @@ namespace Foliage {
 // Axis-aligned model rotation, in 90 degree steps (voxel art stays on the
 // grid, so arbitrary angles would break the blocky look).
 struct Placement {
-    Model    model  = Model_Count;
+    Model    model  = kNoModel;
     int      x = 0;          // world block of the model's minimum corner
     int      y = 0;          // bottom of the model
     int      z = 0;
@@ -25,30 +24,28 @@ struct Placement {
     float    tint   = 1.0f;  // brightness multiplier (autumn etc.)
 };
 
-// A decoration placed by the chunk generator.
-
 // Footprint of a model after rotation, in world blocks.
 void GetFootprint(Model model, uint8_t yaw, int& outX, int& outZ, int& outY);
 
-// Picks the decoration for a surface column, or Model_Count for none.
+// Picks the decoration for a surface column, or kNoModel for none.
 // Deterministic from the world position, so chunks agree at their seams.
 Model PickSurfaceModel(int wx, int wz, float height,
                        uint8_t& outYaw, float& outTint);
 
-// Trees stand on their own lattice (one per TR E_CELL blocks), independent of
+// Trees stand on their own lattice (one per TREE_CELL blocks), independent of
 // the ground-cover scatter, or the meadow density would decide the forest.
 inline constexpr int TREE_CELL = 12;   // blocks per tree cell
 
-// Picks the tree for a lattice cell, or Model_Count for an open meadow cell.
+// Picks the tree for a lattice cell, or kNoModel for an open meadow cell.
 Model PickTreeModel(int cellX, int cellZ, float height,
                     uint8_t& outYaw);
 
 // Render detail level.  Ground cover is authored on a 7x7 voxel grid, which
 // is as tall as a player next to a 1-block landscape: it must be shrunk.
-// Far chunks also skip small props entirely and can use coarse models.
+// Far chunks also skip small props entirely.
 enum class Detail : uint8_t {
-    Near,   // full geometry, ~0.35 scale
-    Far,    // coarse small models, coarse scale
+    Near,   // full geometry
+    Far,    // small props dropped
 };
 
 // Voxel size (world units per source voxel) for a model at a given detail.

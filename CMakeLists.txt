@@ -48,6 +48,7 @@ set(VOX_SOURCES
     src/world/ChunkLight.cpp
     src/world/ChunkMesh.cpp
     src/world/Foliage.cpp
+    src/world/FoliageModels.cpp
     src/world/TerrainGenerator.cpp
     src/world/VoxelLight.cpp
     src/world/WorldManager.cpp
@@ -87,6 +88,7 @@ if (VOX_BUILD_QA_TOOLS)
         src/world/ChunkLight.cpp
         src/world/ChunkMesh.cpp
         src/world/Foliage.cpp
+        src/world/FoliageModels.cpp
         src/world/TerrainGenerator.cpp
         src/world/VoxelLight.cpp
     )
@@ -102,6 +104,7 @@ if (VOX_BUILD_QA_TOOLS)
         src/world/ChunkLight.cpp
         src/world/ChunkMesh.cpp
         src/world/Foliage.cpp
+        src/world/FoliageModels.cpp
         src/world/TerrainGenerator.cpp
         src/world/VoxelLight.cpp
     )

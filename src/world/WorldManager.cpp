@@ -9,6 +9,8 @@ WorldManager::WorldManager(Renderer& renderer, int renderDistance)
       m_edits(std::make_shared<EditMap>()),
       m_renderDistance(renderDistance)
 {
+    // Build the procedural foliage library before any worker touches it.
+    Foliage::Initialize();
     m_terrain.Initialize(1337);
 }
 

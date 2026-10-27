@@ -30,13 +30,9 @@ constexpr int FD[6][3] = {
 // sit in the world instead of reading as flat cut-outs.
 constexpr float FACE_SHADE[6] = {0.88f, 0.88f, 1.00f, 0.55f, 0.93f, 0.93f};
 
-// Read a voxel from the baked grid.
+// Read a voxel from the generated grid.
 //
-// The baker emits:  index = x + sizeX * (z + sizeZ * y)
-// i.e. x is fastest, then depth (z), then height (y).  Verified against the
-// tree data: y = 0..18 contains 16 voxels per layer (the trunk) and y = 24..
-// contains 196 (the crown).  Reading with y and z swapped flattened every
-// model into a slab, which is what made trees render as green planks.
+// Layout: index = x + sizeX * (z + sizeZ * y)
 inline uint8_t Voxel(const ModelInfo& m, int x, int y, int z) {
     if (x < 0 || y < 0 || z < 0 || x >= m.sizeX || y >= m.sizeY || z >= m.sizeZ)
         return 0;
@@ -64,45 +60,18 @@ Model PickSurfaceModel(int wx, int wz, float height,
     outTint = 0.90f + static_cast<float>((h >> 16) & 0xFFu) / 255.0f * 0.20f;
 
     // Very high ground is bare rock.
-    if (height > 78.0f) return Model_Count;
+    if (height > 78.0f) return kNoModel;
 
     const uint32_t roll = h % 1000u;
 
     // Grass tufts dominate (~34%), then blooming grass, then flowers.
-    if (roll < 170u) {
-        static const Model grass[] = { Model_grass_short, Model_grass_tall };
-        return grass[(h >> 3) & 1u];
-    }
-    if (roll < 250u) {
-        static const Model bloom[] = { Model_grass_bloom_blue,
-                                       Model_grass_bloom_yellow,
-                                       Model_grass_bloom_mixed };
-        return bloom[(h >> 5) % 3u];
-    }
-    if (roll < 300u) {
-        static const Model flowers[] = { Model_flower_red, Model_flower_blue,
-                                         Model_flower_yellow, Model_flower_purple };
-        return flowers[(h >> 7) & 3u];
-    }
-    if (roll < 345u) {
-        static const Model plants[] = { Model_plant_rose, Model_plant_mushroom,
-                                        Model_plant_bloom_orange,
-                                        Model_plant_bloom_white,
-                                        Model_plant_droopy_purple,
-                                        Model_plant_droopy_yellow };
-        return plants[(h >> 9) % 6u];
-    }
-    if (roll < 365u) {
-        static const Model bushes[] = { Model_bush_1, Model_bush_2,
-                                        Model_bush_3, Model_bush_4 };
-        return bushes[(h >> 11) & 3u];
-    }
-    if (roll < 372u) {
-        static const Model rocks[] = { Model_rock_1, Model_rock_2,
-                                       Model_rock_3, Model_rock_4 };
-        return rocks[(h >> 13) & 3u];
-    }
-    return Model_Count;
+    if (roll < 170u) return PickVariant(Kind::Grass, h >> 3);
+    if (roll < 250u) return PickVariant(Kind::Bloom, h >> 5);
+    if (roll < 300u) return PickVariant(Kind::Flower, h >> 7);
+    if (roll < 345u) return PickVariant(Kind::Plant, h >> 9);
+    if (roll < 365u) return PickVariant(Kind::Bush, h >> 11);
+    if (roll < 372u) return PickVariant(Kind::Rock, h >> 13);
+    return kNoModel;
 }
 
 Model PickTreeModel(int cellX, int cellZ, float height,
@@ -114,73 +83,67 @@ Model PickTreeModel(int cellX, int cellZ, float height,
     h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
     outYaw = static_cast<uint8_t>((h >> 8) & 3u);
 
-    if (height > 76.0f) return Model_Count;        // bare high ground
+    if (height > 76.0f) return kNoModel;        // bare high ground
 
     const uint32_t roll = h % 1000u;
-    if (roll < 120u) return Model_Count;           // ~12% open meadow
-    if (roll < 145u) {                             // stumps
-        return (h >> 20) & 1u ? Model_tree_stump : Model_Count;
+    if (roll < 120u) return kNoModel;           // ~12% open meadow
+    if (roll < 145u) {                          // stumps
+        return ((h >> 20) & 1u) ? PickVariant(Kind::Stump, h >> 22)
+                                : kNoModel;
     }
-    if (roll < 430u) return Model_tree_small;
-    if (roll < 760u) return Model_tree_medium;
-    if (roll < 940u) return Model_tree_large;
-    return Model_tree_xl;
+    if (roll < 430u) return PickVariant(Kind::TreeSmall, h >> 20);
+    if (roll < 760u) return PickVariant(Kind::TreeMedium, h >> 20);
+    if (roll < 940u) return PickVariant(Kind::TreeLarge, h >> 20);
+    return PickVariant(Kind::TreeXL, h >> 20);
 }
 
 float VoxelScale(Model model, Detail detail) {
-    if (model >= Model_Count) return 1.0f;
-    const ModelInfo& m = kModels[model];
-    const int footprint = (m.sizeX < m.sizeZ) ? m.sizeX : m.sizeZ;
+    (void)detail;   // detail never changes a model's size (see below)
+    if (model == kNoModel) return 1.0f;
 
-    // Target world sizes, so a grass tuft is roughly knee height and a flower
-    // is half a block:
-    //   flowers 3-4 voxels  -> ~0.55 blocks
-    //   grass / plants 7    -> ~0.9-1.1 blocks
-    //   bushes 6            -> ~1.2 blocks
-    //   rocks 10            -> ~1.6 blocks
-    //   trees 10-26 wide    -> 4-9 blocks, scaled by their own height
-    // Detail level must NOT change a model's size.  A far LOD that scaled
-    // trees slightly differently made them visibly "grow" as the player
-    // crossed the LOD distance.  Far detail only drops small props instead.
-    (void)detail;
-    const float compact = 1.0f;
-
-    if (m.sizeY > 20) {
-        // Trees: aim for a readable tree height regardless of source size.
-        // tree_small (12) -> ~4 blocks, tree_XL (47) -> ~9 blocks.
-        const float targetHeight = 4.0f + (static_cast<float>(m.sizeY) - 12.0f) * 0.15f;
-        return (targetHeight / static_cast<float>(m.sizeY)) * compact;
-    }
-    switch (footprint) {
-        case 1: case 2: case 3:   // flowers
-            return 0.15f * compact;
-        case 4: case 5:           // corn
-            return 0.13f * compact;
-        case 6:                   // bushes
-            return 0.20f * compact;
-        default:                  // 7-wide grass and plants
-            return 0.14f * compact;
+    const ModelInfo& m = ModelAt(model);
+    switch (m.kind) {
+        case Kind::TreeSmall:
+        case Kind::TreeMedium:
+        case Kind::TreeLarge:
+        case Kind::TreeXL: {
+            // Trees: aim for a readable world height regardless of source
+            // size.  tree_small (13) -> ~4.2 blocks, XL (~48) -> ~9.5.
+            const float targetHeight =
+                4.0f + (static_cast<float>(m.sizeY) - 12.0f) * 0.13f;
+            return targetHeight / static_cast<float>(m.sizeY);
+        }
+        case Kind::Stump: return 0.22f;
+        case Kind::Bush:  return 0.20f;
+        case Kind::Flower: return 0.17f;
+        case Kind::Corn:   return 0.13f;
+        case Kind::Rock:   return 0.14f;
+        case Kind::Grass:
+        case Kind::Bloom:
+        case Kind::Plant:
+        default:
+            return 0.16f;
     }
 }
 
 bool IsRockModel(Model model) {
-    return model >= Model_rock_1 && model <= Model_rock_4;
+    return IsRock(model);
 }
 
 bool DrawsAtFarDetail(Model model) {
-    if (model >= Model_Count) return false;
-    const ModelInfo& m = kModels[model];
+    if (model == kNoModel) return false;
+    const ModelInfo& m = ModelAt(model);
     const int footprint = (m.sizeX < m.sizeZ) ? m.sizeX : m.sizeZ;
     // Flowers (3 wide) are a few pixels from 200 blocks away; skip them.
     return footprint >= 6;
 }
 
 void GetFootprint(Model model, uint8_t yaw, int& outX, int& outZ, int& outY) {
-    if (model >= Model_Count) {
+    if (model == kNoModel) {
         outX = outY = outZ = 0;
         return;
     }
-    const ModelInfo& m = kModels[model];
+    const ModelInfo& m = ModelAt(model);
     // A quarter turn swaps the X and Z extents.
     if (yaw & 1) {
         outX = m.sizeZ;
@@ -198,8 +161,8 @@ void AppendModel(Placement const& placement,
                  float blockLight,
                  std::vector<Vertex>& vertices,
                  std::vector<uint32_t>& indices) {
-    if (placement.model >= Model_Count) return;
-    const ModelInfo& m = kModels[placement.model];
+    if (placement.model == kNoModel) return;
+    const ModelInfo& m = ModelAt(placement.model);
     const int yaw = placement.yaw & 3;
 
     // ---- 1. Rotate into a destination-space occupancy grid ----------------
@@ -210,7 +173,7 @@ void AppendModel(Placement const& placement,
     const int dstZ = (yaw & 1) ? m.sizeX : m.sizeZ;
     const int dstY = m.sizeY;
 
-    // Destination layout is x-major with y adjacent, matching the baked
+    // Destination layout is x-major with y adjacent, matching the generated
     // asset layout (x + sizeX * (y + sizeY * z)).  Keeping both identical
     // means a rotation never transposes the model.
     std::vector<uint8_t> grid(static_cast<size_t>(dstX) * dstY * dstZ, 0);
@@ -256,9 +219,10 @@ void AppendModel(Placement const& placement,
                 const uint8_t idx = at(x, y, z);
                 if (idx == 0) continue;
 
-                // The baker packs 0xAABBGGRR; unpack accordingly.  (Getting
+                // The generator packs 0xAABBGGRR; unpack accordingly.  (Getting
                 // this backwards turns green foliage teal and brown trunks
                 // blue, which is exactly what happened first time.)
+                if (idx > m.palette.size()) continue;
                 const uint32_t colour = m.palette[idx - 1];
                 const float r = static_cast<float>((colour >> 0) & 0xFFu) / 255.0f;
                 const float g = static_cast<float>((colour >> 8) & 0xFFu) / 255.0f;
@@ -289,7 +253,7 @@ void AppendModel(Placement const& placement,
                         vert.lightSky = skyLight;
                         vert.lightBlock = blockLight;
                         // -1 routes this geometry to the foliage shading
-                        // branch (sun + sky + point lights, no texture).
+                        // branch (skylight + block light, no texture).
                         vert.material = -1.0f;
                         vert.texId = 0.0f;   // flat white slice: vertex colour
                         vert.uv = {0.0f, 0.0f};
