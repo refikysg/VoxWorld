@@ -201,7 +201,10 @@ uint32_t LeafColor(int x, int y, int z, float edge) {
 void BarkColumn(Grid& g, int x, int y, int z, int width) {
     for (int a = 0; a < width; ++a) {
         for (int b = 0; b < width; ++b) {
-            const uint32_t c = ((y + a + b) & 1) ? kBarkDark : kBarkLight;
+            // Organic mottling, not a checkerboard: the old (y+a+b) test
+            // produced a visible grid across every trunk.
+            const uint32_t h = Hash3(x + a, y, z + b, 0xBA12u);
+            const uint32_t c = ((h & 7u) < 5u) ? kBarkDark : kBarkLight;
             g.put(x + a, y, z + b, c);
         }
     }

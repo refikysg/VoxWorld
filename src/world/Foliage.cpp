@@ -118,21 +118,23 @@ Model PickTreeModel(int cellX, int cellZ, float height,
     const uint32_t roll = h % 1000u;
 
     if (forest) {
-        // Dense canopy with a pine/birch bias on the high side of the mask.
-        if (roll < 40u) return kNoModel;             // small clearings
-        if (roll < 70u) return PickVariant(Kind::Stump, h >> 22);
+        // ~60% tree cells: dense enough to read as woodland, open enough to
+        // walk through and to keep the geometry budget sane.
+        if (roll < 60u) return kNoModel;              // clearings
+        if (roll < 85u) return PickVariant(Kind::Stump, h >> 22);
+        if (roll < 390u) return kNoModel;             // canopy gaps
         if (grove > 0.35f) {
             // Conifer woodland.
-            if (roll < 330u) return PickVariant(Kind::Pine, h >> 20);
-            if (roll < 560u) return PickVariant(Kind::PineTall, h >> 20);
-            if (roll < 700u) return PickVariant(Kind::PineSpiral, h >> 20);
-            if (roll < 860u) return PickVariant(Kind::TreeLarge, h >> 20);
+            if (roll < 560u) return PickVariant(Kind::Pine, h >> 20);
+            if (roll < 700u) return PickVariant(Kind::PineTall, h >> 20);
+            if (roll < 810u) return PickVariant(Kind::PineSpiral, h >> 20);
+            if (roll < 930u) return PickVariant(Kind::TreeLarge, h >> 20);
             return PickVariant(Kind::TreeXL, h >> 20);
         }
-        if (roll < 280u) return PickVariant(Kind::Birch, h >> 20);
-        if (roll < 520u) return PickVariant(Kind::TreeMedium, h >> 20);
-        if (roll < 720u) return PickVariant(Kind::TreeLarge, h >> 20);
-        if (roll < 900u) return PickVariant(Kind::TreeSmall, h >> 20);
+        if (roll < 540u) return PickVariant(Kind::Birch, h >> 20);
+        if (roll < 680u) return PickVariant(Kind::TreeMedium, h >> 20);
+        if (roll < 820u) return PickVariant(Kind::TreeLarge, h >> 20);
+        if (roll < 940u) return PickVariant(Kind::TreeSmall, h >> 20);
         return PickVariant(Kind::Pine, h >> 20);
     }
 
@@ -173,13 +175,13 @@ float VoxelScale(Model model, Detail detail) {
         case Kind::Willow:     return target(8.0f);
         case Kind::Stump:      return 0.22f;
         case Kind::Bush:       return 0.20f;
-        case Kind::Flower:     return 0.17f;
+        case Kind::Flower:     return 0.15f;
         case Kind::Rock:       return 0.14f;
         case Kind::Grass:
         case Kind::Bloom:
         case Kind::Plant:
         default:
-            return 0.23f;      // taller ground cover
+            return 0.17f;      // ground cover
     }
 }
 
