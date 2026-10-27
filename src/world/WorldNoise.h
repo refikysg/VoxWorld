@@ -22,8 +22,6 @@ enum class BlockType : uint8_t {
     MossyBrick,
     GlowCrystal,
     Brazier,
-    StairTread,
-    StairHeader,
     MossStone,
     GlowMushroom,
     MossCarpet,
@@ -38,12 +36,6 @@ enum class BlockType : uint8_t {
     // rather than as a swimmable fluid.
     WaterSolid
 };
-
-// Stair header voxels fill the air above a tread: they are solid for
-// collision / walkability but are not drawn (the tread above them is).
-inline bool IsStairHeader(BlockType type) {
-    return type == BlockType::StairHeader;
-}
 
 // Small decorative blocks that occupy an otherwise empty voxel but are drawn
 // as inset props.  They must never occlude neighbouring faces or ambient

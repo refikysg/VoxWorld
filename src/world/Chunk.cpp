@@ -252,13 +252,6 @@ BlockType Chunk::GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNo
 
 bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
     if (current == BlockType::Air) return false;
-    // Stair headers are solid for walkability but never drawn: a stair face
-    // only exists where it is adjacent to open air (the shaft well).
-    if (IsStairHeader(current)) return false;
-    // ...which means a header must also never *occlude* a neighbour: culling a
-    // wall face against an invisible block punched holes in the stairwell and
-    // let the sky show through the landscape.
-    if (IsStairHeader(neighbor)) return true;
     // Fixtures and plants are drawn as small inset props; the solid block
     // behind them still needs its face, and they must not occlude AO.
     if (IsDecoration(neighbor) || IsPlant(current) || IsPlant(neighbor))
@@ -514,12 +507,6 @@ XMFLOAT3 Chunk::GetBlockColor(BlockType type, int wx, int wy, int wz) {
         case BlockType::Brazier: {
             return {1.00f, 0.36f, 0.06f};
         }
-        case BlockType::StairTread:
-        case BlockType::StairHeader: {
-            uint32_t h = ColorHash(wx, wy, wz) & 3u;
-            float tone = static_cast<float>(h) * 0.018f;
-            return {0.50f + tone, 0.48f + tone, 0.45f + tone};
-        }
         default: return {1.00f, 0.00f, 1.00f};
     }
 }
@@ -584,6 +571,6 @@ void Chunk::AddBlockLight(int wx, int wy, int wz, BlockType type) {
 bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {
     BlockType b = GetNeighborBlock(x, y, z, worldNoise);
     if (b == BlockType::Air || b == BlockType::Water) return false;
-    if (IsDecoration(b) || IsStairHeader(b)) return false;
+    if (IsDecoration(b)) return false;
     return true;
 }

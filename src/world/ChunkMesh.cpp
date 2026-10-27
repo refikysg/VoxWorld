@@ -65,7 +65,6 @@ static float BlockTexId(BlockType type, int face) {
         case BlockType::GlowCrystal:  return 17.0f;
         case BlockType::Flower:       return 18.0f;
         case BlockType::GrassTuft:    return 19.0f;
-        case BlockType::StairTread:   return 4.0f;
         case BlockType::WaterSolid:   return 0.0f; // flat slice: pure block colour
         default:                      return 0.0f; // flat white / emissive
     }
@@ -157,8 +156,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     };
 
     auto occludes = [](BlockType b) {
-        // Invisible stair headers must not darken their neighbours either.
-        if (IsStairHeader(b)) return false;
         return b != BlockType::Air && b != BlockType::Water && !IsDecoration(b);
     };
 
@@ -244,7 +241,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
         for (int z = 0; z < CHUNK_SIZE_Z; ++z) {
             for (int x = 0; x < CHUNK_SIZE_X; ++x) {
                 BlockType block = GetBlock(x, y, z);
-                if (block == BlockType::Air || IsStairHeader(block))
+                if (block == BlockType::Air)
                     continue;
 
                 int wx = m_chunkX * CHUNK_SIZE_X + x;
@@ -314,36 +311,6 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
                 // real MagicaVoxel geometry (see Chunk::BuildFoliageMesh), so
                 // these billboard quads are only a fallback for old data.
                 if (block == BlockType::Flower || block == BlockType::GrassTuft) {
-                    continue;
-                }
-
-                // Stair treads are 1-block-thick steps.  Their sides are
-                // always buried in the shaft wall or hidden by the header
-                // below, so only the top surface needs geometry.
-                if (block == BlockType::StairTread) {
-                    uint32_t baseIdx = static_cast<uint32_t>(mesh.vertices.size());
-                    for (int v = 0; v < 4; ++v) {
-                        Vertex vert;
-                        vert.position = {
-                            worldXBase + x + FACE_VERTS[2][v][0],
-                            static_cast<float>(y) + 1.0f,
-                            worldZBase + z + FACE_VERTS[2][v][2]
-                        };
-                        vert.normal    = {0.0f, 1.0f, 0.0f};
-                        vert.color     = baseColor;
-                        vert.ao        = 1.0f;
-                        vert.skylight  = 0.5f;
-                        vert.material  = 0.0f;
-                        vert.texId     = 4.0f;
-                        vert.uv        = FaceUV(2, v);
-                        mesh.vertices.push_back(vert);
-                    }
-                    mesh.indices.push_back(baseIdx + 0);
-                    mesh.indices.push_back(baseIdx + 1);
-                    mesh.indices.push_back(baseIdx + 2);
-                    mesh.indices.push_back(baseIdx + 0);
-                    mesh.indices.push_back(baseIdx + 2);
-                    mesh.indices.push_back(baseIdx + 3);
                     continue;
                 }
 
