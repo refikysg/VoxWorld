@@ -43,8 +43,23 @@ constexpr uint32_t kRockLight = C(112, 112, 112);
 
 constexpr uint32_t kMushroomCap   = C(174, 72, 72);
 constexpr uint32_t kMushroomSpot  = C(196, 167, 123);
-constexpr uint32_t kCornCob       = C(255, 240, 147);
-constexpr uint32_t kCornKernel    = C(201, 185, 94);
+
+// Conifer needles: deep, slightly blue-shifted greens.
+constexpr uint32_t kPineDark   = C(22, 74, 46);
+constexpr uint32_t kPineMid    = C(30, 94, 56);
+constexpr uint32_t kPineLight  = C(44, 112, 68);
+
+// Birch bark and warm autumn foliage.
+constexpr uint32_t kBirchBark   = C(226, 224, 214);
+constexpr uint32_t kBirchMark   = C(70, 68, 62);
+constexpr uint32_t kBirchLeaf   = C(126, 168, 58);
+constexpr uint32_t kBirchLeafD  = C(96, 138, 44);
+constexpr uint32_t kBirchLeafL  = C(158, 194, 82);
+
+// Willow: pale drooping strands.
+constexpr uint32_t kWillowDark  = C(96, 138, 52);
+constexpr uint32_t kWillowMid   = C(122, 166, 66);
+constexpr uint32_t kWillowLight = C(150, 190, 84);
 
 // ---- Deterministic RNG -----------------------------------------------------
 struct Rng {
@@ -609,41 +624,6 @@ ModelInfo MakeDroopyPlant(int variant) {
                     Kind::Plant);
 }
 
-// ---- Corn ------------------------------------------------------------------
-ModelInfo MakeCorn(int stage) {
-    Rng rng(0xC02Du + static_cast<uint32_t>(stage + 1) * 0x85EBCA77u);
-    const int heights[4] = {11, 7, 4, 2};
-    const int h = heights[stage & 3];
-    const int cx = 2;
-    const int cz = 2;
-
-    Grid g(5, h + 1, 5);
-    for (int y = 0; y < h; ++y) {
-        const int lean = (y > h / 2) ? 1 : 0;
-        const uint32_t c = ((y & 3) == 0) ? kLeafDark : kLeafMid;
-        g.put(cx + lean, y, cz, c);
-    }
-
-    for (int y = 2; y + 1 < h; y += 2) {
-        const int dir = (y & 2) ? 1 : -1;
-        g.put(cx + dir, y, cz, kLeafLight);
-        if (h >= 7) g.put(cx + dir * 2, y + 1, cz, kLeafMid);
-        g.put(cx + dir, y, cz + dir, kLeafLight);
-    }
-
-    if (h >= 7) {
-        const int cobY = h / 2;
-        for (int y = cobY; y <= cobY + 2; ++y) {
-            g.put(cx + 1, y, cz, kCornCob);
-            g.put(cx + 1, y, cz + 1, kCornKernel);
-        }
-    }
-
-    g.put(cx, h - 1, cz, kLeafLight);
-    g.put(cx, h, cz, kCornCob);
-    return g.finish("corn", Kind::Corn);
-}
-
 // ---- Rocks -----------------------------------------------------------------
 ModelInfo MakeRock(int variant) {
     Rng rng(0x0C0Cu + static_cast<uint32_t>(variant + 1) * 0x9E3779B1u);
@@ -687,6 +667,195 @@ ModelInfo MakeRock(int variant) {
     return g.finish("rock", Kind::Rock);
 }
 
+// ---- Conifers ---------------------------------------------------------------
+// A pine is a tapering cone: each tier sits on the one below and the radius
+// shrinks with height.  Variant 1 adds a spiral, variant 2 a sparse snag.
+ModelInfo MakePine(Kind kind, int variant) {
+    Rng rng(0x9191u + static_cast<uint32_t>(variant + 1) * 0x9E3779B1u +
+            static_cast<uint32_t>(kind) * 0x51EDu);
+
+    const bool spiral = (kind == Kind::PineSpiral);
+    const bool tall = (kind == Kind::PineTall);
+
+    const int height = tall ? (34 + rng.range(0, 6)) : (19 + rng.range(0, 6));
+    const int baseRadius = tall ? (5 + rng.range(0, 1)) : (4 + rng.range(0, 2));
+    const int trunkWidth = tall ? 2 : 1;
+
+    const int sx = baseRadius * 2 + 8;
+    const int sz = baseRadius * 2 + 8;
+    Grid g(sx, height + 2, sz);
+    const int cx = sx / 2;
+    const int cz = sz / 2;
+
+    // Trunk to the very top; a pine is visible all the way up.
+    for (int y = 0; y < height; ++y)
+        BarkColumn(g, cx, y, cz, trunkWidth);
+
+    const int canopyStart = (std::max)(2, height / 5);
+    const int span = height - canopyStart;
+
+    for (int y = canopyStart; y < height; ++y) {
+        const float t = static_cast<float>(y - canopyStart) /
+                        static_cast<float>((std::max)(1, span - 1));
+        // Cone profile with a slight sag near the base.
+        const float p = 1.0f - std::pow(t, 0.85f);
+        int r = static_cast<int>(baseRadius * p + 0.5f);
+
+        if (spiral) {
+            // Each ring is only partially filled and rotated, so the fill
+            // wraps the trunk like a helter-skelter.
+            const int phase = (y * 5 + variant * 3) % 8;
+            for (int k = 0; k < 8; ++k) {
+                if (r <= 0) break;
+                const float ang = static_cast<float>((k + phase) % 8) * 0.7853982f;
+                const int ox = static_cast<int>(std::cos(ang) * r + 0.5f);
+                const int oz = static_cast<int>(std::sin(ang) * r + 0.5f);
+                g.put(cx + ox, y, cz + oz, (k & 1) ? kPineMid : kPineDark);
+                if (r > 2) {
+                    const int ix = static_cast<int>(std::cos(ang) * (r - 1) + 0.5f);
+                    const int iz = static_cast<int>(std::sin(ang) * (r - 1) + 0.5f);
+                    g.put(cx + ix, y, cz + iz, kPineDark);
+                }
+            }
+            // A thin core cone keeps the spiral readable from a distance.
+            g.put(cx, y, cz, kPineMid);
+            if (r >= 2) {
+                g.put(cx + 1, y, cz, kPineDark);
+                g.put(cx, y, cz + 1, kPineDark);
+            }
+            continue;
+        }
+
+        if (r < 1) r = 1;
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx * dx + dz * dz > r * r + r) continue;
+                uint32_t c = ((y & 3) < 2) ? kPineMid : kPineDark;
+                if (t > 0.72f) c = kPineLight;
+                const uint32_t h = Hash3(cx + dx, y, cz + dz, 0x9191u);
+                if ((h & 31u) == 0u) c = kPineDark;
+                if ((h & 63u) == 0u) continue;   // gaps for a ragged profile
+                g.put(cx + dx, y, cz + dz, c);
+            }
+        }
+
+        // Drooping tier skirts every third row.
+        if ((y - canopyStart) % 3 == 0) {
+            const int rr = r + 1;
+            for (int k = 0; k < 6; ++k) {
+                const float ang = static_cast<float>(k) * 1.0471976f +
+                                  static_cast<float>(y) * 0.3f;
+                g.put(cx + static_cast<int>(std::cos(ang) * rr), y,
+                      cz + static_cast<int>(std::sin(ang) * rr), kPineDark);
+            }
+        }
+    }
+
+    // Pointed tip.
+    g.put(cx, height - 1, cz, kPineLight);
+    g.put(cx, height, cz, kPineLight);
+
+    return g.finish(spiral ? "pine_spiral" : "pine", kind);
+}
+
+// ---- Birch ------------------------------------------------------------------
+// Tall and slender: a thin white trunk with dark scars and a small airy crown.
+ModelInfo MakeBirch(int variant) {
+    Rng rng(0xB17C4u + static_cast<uint32_t>(variant + 1) * 0x9E3779B1u);
+    const int height = 24 + rng.range(0, 6);
+    const int maxRadius = 6 + rng.range(0, 1);
+
+    const int sx = maxRadius * 2 + 8;
+    const int sz = maxRadius * 2 + 8;
+    Grid g(sx, height + 2, sz);
+    const int cx = sx / 2;
+    const int cz = sz / 2;
+
+    // Slender trunk, with horizontal bark scars.  2x2 keeps it readable next
+    // to a 1-block landscape (a single voxel shrank to a white toothpick).
+    const int trunkTop = static_cast<int>(height * 0.62f);
+    for (int y = 0; y < trunkTop; ++y) {
+        for (int a = 0; a < 2; ++a)
+            for (int b = 0; b < 2; ++b) {
+                const uint32_t h = Hash3(y, a, b, 0xB17C4u);
+                const uint32_t c = ((h & 15u) == 0u) ? kBirchMark : kBirchBark;
+                g.put(cx + a, y, cz + b, c);
+            }
+    }
+
+    // Small, high, slightly flattened crown.
+    const int canopyBottom = trunkTop - 2;
+    for (int y = canopyBottom; y < height; ++y) {
+        const float t = static_cast<float>(y - canopyBottom) /
+                        static_cast<float>((std::max)(1, height - canopyBottom - 1));
+        const float p = (t < 0.25f) ? 0.7f + t * 1.2f
+                                    : (t < 0.75f ? 1.0f : 1.0f - (t - 0.75f) * 1.8f);
+        const int r = (std::max)(1, static_cast<int>(maxRadius * p + 0.5f));
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx * dx + dz * dz > r * r + r) continue;
+                const uint32_t h = Hash3(cx + dx, y, cz + dz, 0xBEEFu);
+                if ((h & 3u) == 0u) continue;      // airy, see-through crown
+                uint32_t c = ((y & 1) ? kBirchLeaf : kBirchLeafD);
+                if (t > 0.7f) c = kBirchLeafL;
+                g.put(cx + dx, y, cz + dz, c);
+            }
+        }
+    }
+
+    return g.finish("birch", Kind::Birch);
+}
+
+// ---- Willow -----------------------------------------------------------------
+// A broad, low crown with long strands hanging to the ground.
+ModelInfo MakeWillow(int variant) {
+    Rng rng(0x11770u + static_cast<uint32_t>(variant + 1) * 0x85EBCA77u);
+    const int height = 17 + rng.range(0, 4);
+    const int maxRadius = 7 + rng.range(0, 2);
+
+    const int sx = maxRadius * 2 + 8;
+    const int sz = maxRadius * 2 + 8;
+    Grid g(sx, height + 8, sz);
+    const int cx = sx / 2;
+    const int cz = sz / 2;
+
+    const int trunkTop = (std::max)(3, height / 2);
+    for (int y = 0; y <= trunkTop; ++y)
+        BarkColumn(g, cx, y, cz, 2);
+
+    // Dome of foliage.
+    const int canopyBottom = trunkTop - 1;
+    for (int y = canopyBottom; y < height; ++y) {
+        const float t = static_cast<float>(y - canopyBottom) /
+                        static_cast<float>((std::max)(1, height - canopyBottom - 1));
+        const float p = 1.0f - std::pow(t, 1.7f) * 0.55f;
+        const int r = (std::max)(1, static_cast<int>(maxRadius * p + 0.5f));
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx * dx + dz * dz > r * r + r) continue;
+                const uint32_t h = Hash3(cx + dx, y, cz + dz, 0x1177u);
+                if ((h & 7u) == 0u) continue;
+                g.put(cx + dx, y, cz + dz,
+                      (h & 1u) ? kWillowMid : kWillowDark);
+            }
+        }
+    }
+
+    // Hanging strands from the rim.
+    const int strands = 10 + rng.range(0, 8);
+    for (int i = 0; i < strands; ++i) {
+        const float ang = rng.unit() * 6.2831853f;
+        const int rr = maxRadius - rng.range(0, 2);
+        const int x = cx + static_cast<int>(std::cos(ang) * rr);
+        const int z = cz + static_cast<int>(std::sin(ang) * rr);
+        const int len = canopyBottom - rng.range(0, 3);
+        for (int y = (std::max)(1, canopyBottom - len); y < canopyBottom; ++y)
+            g.put(x, y, z, (y & 1) ? kWillowLight : kWillowMid);
+    }
+
+    return g.finish("willow", Kind::Willow);
+}
+
 // ---- Library ---------------------------------------------------------------
 struct Library {
     std::vector<ModelInfo> models;
@@ -706,7 +875,12 @@ Library BuildLibrary() {
     for (int v = 0; v < 4; ++v) add(MakeTree(Kind::TreeSmall, v));
     for (int v = 0; v < 4; ++v) add(MakeTree(Kind::TreeMedium, v));
     for (int v = 0; v < 4; ++v) add(MakeTree(Kind::TreeLarge, v));
-    for (int v = 0; v < 4; ++v) add(MakeTree(Kind::TreeXL, v));
+    for (int v = 0; v < 3; ++v) add(MakeTree(Kind::TreeXL, v));
+    for (int v = 0; v < 3; ++v) add(MakePine(Kind::Pine, v));
+    for (int v = 0; v < 3; ++v) add(MakePine(Kind::PineTall, v));
+    for (int v = 0; v < 3; ++v) add(MakePine(Kind::PineSpiral, v));
+    for (int v = 0; v < 3; ++v) add(MakeBirch(v));
+    for (int v = 0; v < 2; ++v) add(MakeWillow(v));
     for (int v = 0; v < 2; ++v) add(MakeStump(v));
     for (int v = 0; v < 4; ++v) add(MakeBush(v));
     for (int v = 0; v < 2; ++v) add(MakeGrass(v, v == 0 ? 5 : 7));
@@ -718,7 +892,6 @@ Library BuildLibrary() {
     add(MakeBloomPlant(1));
     add(MakeDroopyPlant(0));
     add(MakeDroopyPlant(1));
-    for (int v = 0; v < 4; ++v) add(MakeCorn(v));
     for (int v = 0; v < 4; ++v) add(MakeRock(v));
 
     return lib;
@@ -770,7 +943,10 @@ bool IsTree(Model model) {
     if (model == kNoModel) return false;
     const Kind kind = ModelAt(model).kind;
     return kind == Kind::TreeSmall || kind == Kind::TreeMedium ||
-           kind == Kind::TreeLarge || kind == Kind::TreeXL;
+           kind == Kind::TreeLarge || kind == Kind::TreeXL ||
+           kind == Kind::Pine || kind == Kind::PineTall ||
+           kind == Kind::PineSpiral || kind == Kind::Birch ||
+           kind == Kind::Willow;
 }
 
 bool IsRock(Model model) {

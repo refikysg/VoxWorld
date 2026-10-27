@@ -1,5 +1,6 @@
 #include "Foliage.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -64,7 +65,24 @@ Model PickSurfaceModel(int wx, int wz, float height,
 
     const uint32_t roll = h % 1000u;
 
-    // Grass tufts dominate (~34%), then blooming grass, then flowers.
+    // Grass tufts dominate (~34%), then blooming grass, then flowers.  In a
+    // forest the ground is mostly tall grass and ferns.
+    const float fx = static_cast<float>(wx >> 4) * 0.11f;
+    const float fz = static_cast<float>(wz >> 4) * 0.11f;
+    const bool forest =
+        (std::sin(fx * 2.3f) * std::cos(fz * 1.9f) * 0.5f +
+         std::sin(fx * 0.7f + fz * 1.1f) * 0.35f +
+         std::cos(fz * 0.43f - fx * 0.31f) * 0.15f) > 0.10f;
+
+    if (forest) {
+        if (roll < 260u) return PickVariant(Kind::Grass, h >> 3);
+        if (roll < 330u) return PickVariant(Kind::Plant, h >> 9);
+        if (roll < 370u) return PickVariant(Kind::Bloom, h >> 5);
+        if (roll < 385u) return PickVariant(Kind::Flower, h >> 7);
+        if (roll < 400u) return PickVariant(Kind::Bush, h >> 11);
+        return kNoModel;
+    }
+
     if (roll < 170u) return PickVariant(Kind::Grass, h >> 3);
     if (roll < 250u) return PickVariant(Kind::Bloom, h >> 5);
     if (roll < 300u) return PickVariant(Kind::Flower, h >> 7);
@@ -85,16 +103,50 @@ Model PickTreeModel(int cellX, int cellZ, float height,
 
     if (height > 76.0f) return kNoModel;        // bare high ground
 
+    // ---- Forest mask ------------------------------------------------------
+    // Low-frequency noise carves groves out of the meadow: ~45% of the map
+    // is a forest (dense, mixed species) and the rest is open grassland with
+    // the occasional lone tree.
+    const float fx = static_cast<float>(cellX) * 0.11f;
+    const float fz = static_cast<float>(cellZ) * 0.11f;
+    const float grove =
+        std::sin(fx * 2.3f) * std::cos(fz * 1.9f) * 0.5f +
+        std::sin(fx * 0.7f + fz * 1.1f) * 0.35f +
+        std::cos(fz * 0.43f - fx * 0.31f) * 0.15f;
+
+    const bool forest = grove > 0.10f;
     const uint32_t roll = h % 1000u;
-    if (roll < 120u) return kNoModel;           // ~12% open meadow
-    if (roll < 145u) {                          // stumps
+
+    if (forest) {
+        // Dense canopy with a pine/birch bias on the high side of the mask.
+        if (roll < 40u) return kNoModel;             // small clearings
+        if (roll < 70u) return PickVariant(Kind::Stump, h >> 22);
+        if (grove > 0.35f) {
+            // Conifer woodland.
+            if (roll < 330u) return PickVariant(Kind::Pine, h >> 20);
+            if (roll < 560u) return PickVariant(Kind::PineTall, h >> 20);
+            if (roll < 700u) return PickVariant(Kind::PineSpiral, h >> 20);
+            if (roll < 860u) return PickVariant(Kind::TreeLarge, h >> 20);
+            return PickVariant(Kind::TreeXL, h >> 20);
+        }
+        if (roll < 280u) return PickVariant(Kind::Birch, h >> 20);
+        if (roll < 520u) return PickVariant(Kind::TreeMedium, h >> 20);
+        if (roll < 720u) return PickVariant(Kind::TreeLarge, h >> 20);
+        if (roll < 900u) return PickVariant(Kind::TreeSmall, h >> 20);
+        return PickVariant(Kind::Pine, h >> 20);
+    }
+
+    // ---- Open meadow ------------------------------------------------------
+    if (roll < 700u) return kNoModel;                // mostly grass
+    if (roll < 730u) {
         return ((h >> 20) & 1u) ? PickVariant(Kind::Stump, h >> 22)
                                 : kNoModel;
     }
-    if (roll < 430u) return PickVariant(Kind::TreeSmall, h >> 20);
-    if (roll < 760u) return PickVariant(Kind::TreeMedium, h >> 20);
-    if (roll < 940u) return PickVariant(Kind::TreeLarge, h >> 20);
-    return PickVariant(Kind::TreeXL, h >> 20);
+    if (roll < 810u) return PickVariant(Kind::TreeSmall, h >> 20);
+    if (roll < 880u) return PickVariant(Kind::Birch, h >> 20);
+    if (roll < 940u) return PickVariant(Kind::Willow, h >> 20);
+    if (roll < 980u) return PickVariant(Kind::TreeMedium, h >> 20);
+    return PickVariant(Kind::Pine, h >> 20);
 }
 
 float VoxelScale(Model model, Detail detail) {
@@ -102,27 +154,32 @@ float VoxelScale(Model model, Detail detail) {
     if (model == kNoModel) return 1.0f;
 
     const ModelInfo& m = ModelAt(model);
+    const float srcY = static_cast<float>((std::max)(1, static_cast<int>(m.sizeY)));
+
+    // Trees are sized by a target world height, so every species reads at a
+    // believable scale next to a 1-block landscape: broadleaf 4-10 blocks,
+    // pines 7-13, birches tall and slim, willows broad and low.
+    auto target = [&](float h) { return h / srcY; };
+
     switch (m.kind) {
-        case Kind::TreeSmall:
-        case Kind::TreeMedium:
-        case Kind::TreeLarge:
-        case Kind::TreeXL: {
-            // Trees: aim for a readable world height regardless of source
-            // size.  tree_small (13) -> ~4.2 blocks, XL (~48) -> ~9.5.
-            const float targetHeight =
-                4.0f + (static_cast<float>(m.sizeY) - 12.0f) * 0.13f;
-            return targetHeight / static_cast<float>(m.sizeY);
-        }
-        case Kind::Stump: return 0.22f;
-        case Kind::Bush:  return 0.20f;
-        case Kind::Flower: return 0.17f;
-        case Kind::Corn:   return 0.13f;
-        case Kind::Rock:   return 0.14f;
+        case Kind::TreeSmall:  return target(4.5f);
+        case Kind::TreeMedium: return target(7.0f);
+        case Kind::TreeLarge:  return target(9.0f);
+        case Kind::TreeXL:     return target(11.5f);
+        case Kind::Pine:       return target(8.0f);
+        case Kind::PineTall:   return target(12.5f);
+        case Kind::PineSpiral: return target(9.5f);
+        case Kind::Birch:      return target(8.5f);
+        case Kind::Willow:     return target(5.0f);
+        case Kind::Stump:      return 0.22f;
+        case Kind::Bush:       return 0.20f;
+        case Kind::Flower:     return 0.17f;
+        case Kind::Rock:       return 0.14f;
         case Kind::Grass:
         case Kind::Bloom:
         case Kind::Plant:
         default:
-            return 0.16f;
+            return 0.23f;      // taller ground cover
     }
 }
 

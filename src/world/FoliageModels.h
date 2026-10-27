@@ -21,13 +21,17 @@ enum class Kind : uint8_t {
     TreeMedium,
     TreeLarge,
     TreeXL,
+    Pine,
+    PineTall,
+    PineSpiral,
+    Birch,
+    Willow,
     Stump,
     Bush,
     Grass,
     Bloom,
     Flower,
     Plant,
-    Corn,
     Rock,
     Count
 };
