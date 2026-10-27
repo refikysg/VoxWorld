@@ -7,13 +7,13 @@ using namespace DirectX;
 // ---------------------------------------------------------------------------
 // Terrain generation
 // ---------------------------------------------------------------------------
-void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
+void Chunk::GenerateTerrain(const TerrainGenerator& terrain) {
     int worldXBase = m_chunkX * CHUNK_SIZE_X;
     int worldZBase = m_chunkZ * CHUNK_SIZE_Z;
 
     m_foliage.clear();
-    m_foliageCellX = WorldNoise::FloorDiv(worldXBase, FOLIAGE_CELL);
-    m_foliageCellZ = WorldNoise::FloorDiv(worldZBase, FOLIAGE_CELL);
+    m_foliageCellX = TerrainGenerator::FloorDiv(worldXBase, FOLIAGE_CELL);
+    m_foliageCellZ = TerrainGenerator::FloorDiv(worldZBase, FOLIAGE_CELL);
 
     // Each column's terrain profile is evaluated once and reused for every
     // vertical block in that column.
@@ -21,7 +21,7 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
         int wz = worldZBase + z;
         for (int x = 0; x < CHUNK_SIZE_X; ++x) {
             int wx = worldXBase + x;
-            WorldNoise::ColumnContext ctx = worldNoise.GetColumnContextAt(wx, wz);
+            TerrainGenerator::ColumnContext ctx = terrain.GetColumnContextAt(wx, wz);
 
             int maxY = static_cast<int>(std::clamp(ctx.terrain.height, 1.0f, 255.0f));
             int highestSolid = 0;
@@ -32,7 +32,7 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
                     continue;
                 }
 
-                BlockType block = worldNoise.GetBlockType(wx, y, wz, ctx);
+                BlockType block = terrain.GetBlockType(wx, y, wz, ctx);
 
                 // Nothing below the surface may be air.  A single stray pocket
                 // punched a see-through hole in a terrace wall (visible sky
@@ -59,7 +59,7 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
 
             m_heightMap[z * CHUNK_SIZE_X + x] = static_cast<int16_t>(highestSolid);
             m_surfaceColor[z * CHUNK_SIZE_X + x] = BlendedSurfaceColor(wx, wz, ctx.terrain);
-            SampleFoliage(worldNoise, wx, wz, maxY, ctx);
+            SampleFoliage(terrain, wx, wz, maxY, ctx);
         }
     }
 }
@@ -70,9 +70,9 @@ void Chunk::GenerateTerrain(const WorldNoise& worldNoise) {
 // which keeps models from being duplicated or clipped at chunk seams.
 // A model is a static prop: it does not deform to the terrain, so it is only
 // placed where the neighbouring columns stand at the same height.
-void Chunk::SampleFoliage(const WorldNoise& worldNoise, int wx, int wz,
+void Chunk::SampleFoliage(const TerrainGenerator& terrain, int wx, int wz,
                           int maxY,
-                          const WorldNoise::ColumnContext& ctx) {
+                          const TerrainGenerator::ColumnContext& ctx) {
     if (maxY + 1 >= CHUNK_SIZE_Y) return;
 
     // Density: a hash roll decides whether this column carries a decoration.
@@ -83,16 +83,16 @@ void Chunk::SampleFoliage(const WorldNoise& worldNoise, int wx, int wz,
         if (h % 100u >= FOLIAGE_DENSITY) return;
     }
 
-    const WorldNoise::TerrainSample& ts = ctx.terrain;
+    const TerrainGenerator::TerrainSample& ts = ctx.terrain;
 
     // What the decoration would stand on.  Vegetation needs soil: grass,
     // flowers, plants and bushes must not sprout from gravel.
-    const BlockType surface = worldNoise.GetBlockType(wx, maxY, wz, ctx);
+    const BlockType surface = terrain.GetBlockType(wx, maxY, wz, ctx);
     const bool onGrass = surface == BlockType::Grass;
     const bool onGravel = surface == BlockType::Gravel;
 
-    const int treeCellX = WorldNoise::FloorDiv(wx, Foliage::TREE_CELL);
-    const int treeCellZ = WorldNoise::FloorDiv(wz, Foliage::TREE_CELL);
+    const int treeCellX = TerrainGenerator::FloorDiv(wx, Foliage::TREE_CELL);
+    const int treeCellZ = TerrainGenerator::FloorDiv(wz, Foliage::TREE_CELL);
 
     // Trees come from their own lattice.  A tree cell places exactly one
     // model at its hash-picked anchor column, and no ground cover grows
@@ -110,7 +110,7 @@ void Chunk::SampleFoliage(const WorldNoise& worldNoise, int wx, int wz,
                             static_cast<int>((cellHash >> 8) % Foliage::TREE_CELL);
         // A tree only takes root in soil, never in gravel.
         if (wx == anchorX && wz == anchorZ && onGrass) {
-            PlaceModel(worldNoise, treeModel, treeYaw, 1.0f, wx, wz, maxY, ctx);
+            PlaceModel(terrain, treeModel, treeYaw, 1.0f, wx, wz, maxY, ctx);
         }
         return;   // ground cover never shares a tree cell
     }
@@ -124,15 +124,15 @@ void Chunk::SampleFoliage(const WorldNoise& worldNoise, int wx, int wz,
     // vegetation on grass, rocks on grass/gravel.
     if (!onGrass && !(onGravel && Foliage::IsRockModel(model))) return;
 
-    PlaceModel(worldNoise, model, yaw, tint, wx, wz, maxY, ctx);
+    PlaceModel(terrain, model, yaw, tint, wx, wz, maxY, ctx);
 }
 
 // Grounding, slope rejection and chunk ownership for one model.  Shared by
 // the tree lattice and the ground-cover scatter so both obey the same rules.
-void Chunk::PlaceModel(const WorldNoise& worldNoise, Foliage::Model model,
+void Chunk::PlaceModel(const TerrainGenerator& terrain, Foliage::Model model,
                        uint8_t yaw, float tint, int wx, int wz, int maxY,
-                       const WorldNoise::ColumnContext& ctx) {
-    const WorldNoise::TerrainSample& ts = ctx.terrain;
+                       const TerrainGenerator::ColumnContext& ctx) {
+    const TerrainGenerator::TerrainSample& ts = ctx.terrain;
 
     int fx = 0, fz = 0, fy = 0;
     Foliage::GetFootprint(model, yaw, fx, fz, fy);
@@ -152,7 +152,7 @@ void Chunk::PlaceModel(const WorldNoise& worldNoise, Foliage::Model model,
         { wx - halfX, wz + halfZ }, { wx + halfX, wz + halfZ },
     };
     for (const auto& c : corners) {
-        WorldNoise::TerrainSample s = worldNoise.GetTerrainSample(
+        TerrainGenerator::TerrainSample s = terrain.GetTerrainSample(
             static_cast<float>(c[0]) + 0.5f, static_cast<float>(c[1]) + 0.5f);
         if (std::abs(s.height - ts.height) > 1.01f) return;
     }
@@ -167,8 +167,8 @@ void Chunk::PlaceModel(const WorldNoise& worldNoise, Foliage::Model model,
     p.y = maxY + 1;
 
     // The chunk that owns the minimum corner emits the model.
-    const int ownerCellX = WorldNoise::FloorDiv(p.x, FOLIAGE_CELL);
-    const int ownerCellZ = WorldNoise::FloorDiv(p.z, FOLIAGE_CELL);
+    const int ownerCellX = TerrainGenerator::FloorDiv(p.x, FOLIAGE_CELL);
+    const int ownerCellZ = TerrainGenerator::FloorDiv(p.z, FOLIAGE_CELL);
     if (ownerCellX != m_foliageCellX || ownerCellZ != m_foliageCellZ) return;
 
     m_foliage.push_back(p);
@@ -212,7 +212,7 @@ void Chunk::SetBlock(int x, int y, int z, BlockType type) {
     m_blocks[BlockIndex(x, y, z)] = type;
 }
 
-BlockType Chunk::GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const {
+BlockType Chunk::GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain) const {
     if (y < 0) return BlockType::Stone;             // Below world: solid bedrock
     if (y >= CHUNK_SIZE_Y) return BlockType::Air;   // Above world: air
 
@@ -224,7 +224,7 @@ BlockType Chunk::GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNo
     // Border voxel in adjacent chunk: query deterministic world generation
     int wx = m_chunkX * CHUNK_SIZE_X + x;
     int wz = m_chunkZ * CHUNK_SIZE_Z + z;
-    return worldNoise.GetVoxelAt(wx, y, wz);
+    return terrain.GetVoxelAt(wx, y, wz);
 }
 
 // The world is fully opaque: a face only needs geometry when the neighbour is
@@ -234,8 +234,8 @@ bool Chunk::ShouldEmitFace(BlockType current, BlockType neighbor) {
     return current != BlockType::Air && neighbor == BlockType::Air;
 }
 
-bool Chunk::IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const {
-    return GetNeighborBlock(x, y, z, worldNoise) != BlockType::Air;
+bool Chunk::IsOccluding(int x, int y, int z, const TerrainGenerator& terrain) const {
+    return GetNeighborBlock(x, y, z, terrain) != BlockType::Air;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,11 +294,11 @@ namespace {
 // threshold (physics, texture slice), but the COLOUR is a smooth blend of the
 // neighbouring palettes, which removes the hard diagonal seams.
 XMFLOAT3 Chunk::BlendedSurfaceColor(int wx, int wz,
-                                    const WorldNoise::TerrainSample& ts) {
+                                    const TerrainGenerator::TerrainSample& ts) {
     const float h     = ts.height;
     const float slope = ts.slope;
 
-    // Weights mirror the thresholds in WorldNoise::SurfaceBlock, widened into
+    // Weights mirror the thresholds in TerrainGenerator::SurfaceBlock, widened into
     // bands so the two sides of each boundary share intermediate colours.
     const float snowW  = Smooth01(77.0f, 87.0f, h);
     const float stoneW = (std::max)(Smooth01(0.45f, 1.00f, slope),

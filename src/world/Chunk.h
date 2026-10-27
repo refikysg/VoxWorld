@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Renderer.h"
-#include "WorldNoise.h"
+#include "TerrainGenerator.h"
 #include "Foliage.h"
 #include <cstdint>
 #include <array>
@@ -23,8 +23,8 @@ class Chunk {
 public:
     Chunk(int cx, int cz);
 
-    void GenerateTerrain(const WorldNoise& worldNoise);
-    ChunkMeshData BuildMesh(const WorldNoise& worldNoise) const;
+    void GenerateTerrain(const TerrainGenerator& terrain);
+    ChunkMeshData BuildMesh(const TerrainGenerator& terrain) const;
 
     // Voxel foliage (MagicaVoxel assets): the per-column decorations this
     // chunk owns, plus the mesh built from them.  Kept separate from the
@@ -78,13 +78,13 @@ private:
     // instead of switching at a threshold, giving the soft transitions
     // Cube World has.
     static DirectX::XMFLOAT3 BlendedSurfaceColor(int wx, int wz,
-                                                 const WorldNoise::TerrainSample& ts);
-    BlockType GetNeighborBlock(int x, int y, int z, const WorldNoise& worldNoise) const;
+                                                 const TerrainGenerator::TerrainSample& ts);
+    BlockType GetNeighborBlock(int x, int y, int z, const TerrainGenerator& terrain) const;
     static bool ShouldEmitFace(BlockType current, BlockType neighbor);
-    bool IsOccluding(int x, int y, int z, const WorldNoise& worldNoise) const;
-    void SampleFoliage(const WorldNoise& worldNoise, int wx, int wz, int maxY,
-                       const WorldNoise::ColumnContext& ctx);
-    void PlaceModel(const WorldNoise& worldNoise, Foliage::Model model,
+    bool IsOccluding(int x, int y, int z, const TerrainGenerator& terrain) const;
+    void SampleFoliage(const TerrainGenerator& terrain, int wx, int wz, int maxY,
+                       const TerrainGenerator::ColumnContext& ctx);
+    void PlaceModel(const TerrainGenerator& terrain, Foliage::Model model,
                     uint8_t yaw, float tint, int wx, int wz, int maxY,
-                    const WorldNoise::ColumnContext& ctx);
+                    const TerrainGenerator::ColumnContext& ctx);
 };

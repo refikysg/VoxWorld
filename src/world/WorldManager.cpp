@@ -6,7 +6,7 @@
 WorldManager::WorldManager(Renderer& renderer, int renderDistance)
     : m_renderer(renderer), m_renderDistance(renderDistance)
 {
-    m_worldNoise.Initialize(1337);
+    m_terrain.Initialize(1337);
 }
 
 WorldManager::~WorldManager() {
@@ -28,7 +28,7 @@ void WorldManager::Update(const Camera& camera) {
     }
 
     // Let the renderer boost the handheld light while underground.
-    float surfaceHeight = m_worldNoise.GetSurfaceHeight(pos.x, pos.z);
+    float surfaceHeight = m_terrain.GetSurfaceHeight(pos.x, pos.z);
     m_renderer.SetUnderground(pos.y < surfaceHeight - 2.0f);
 }
 
@@ -142,10 +142,10 @@ void WorldManager::RequestChunkLoads(int playerCX, int playerCZ) {
         m_threadPool.Submit([this, cx, cz, key]() {
             // Create chunk and generate terrain (runs on worker thread)
             auto chunk = std::make_unique<Chunk>(cx, cz);
-            chunk->GenerateTerrain(m_worldNoise);
+            chunk->GenerateTerrain(m_terrain);
 
             // Build mesh (CPU-side vertex/index data)
-            ChunkMeshData meshData = chunk->BuildMesh(m_worldNoise);
+            ChunkMeshData meshData = chunk->BuildMesh(m_terrain);
 
             // Voxel foliage is meshed here too, on the same worker thread, so
             // the main thread only ever uploads buffers.

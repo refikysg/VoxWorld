@@ -24,6 +24,7 @@ set(VOX_SOURCES
     src/world/Chunk.cpp
     src/world/ChunkMesh.cpp
     src/world/Foliage.cpp
+    src/world/TerrainGenerator.cpp
     src/world/WorldManager.cpp
 )
 

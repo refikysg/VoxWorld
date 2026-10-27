@@ -67,7 +67,7 @@ private:
     std::queue<CompletedMesh>    m_completedMeshes;
 
     ThreadPool m_threadPool;
-    WorldNoise m_worldNoise;
+    TerrainGenerator m_terrain;
     int        m_renderDistance;
 
     int m_lastPlayerCX = 0x7FFFFFFF;

@@ -110,7 +110,7 @@ Chunk::Chunk(int cx, int cz)
     m_heightMap.fill(0);
 }
 
-ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
+ChunkMeshData Chunk::BuildMesh(const TerrainGenerator& terrain) const {
     ChunkMeshData mesh;
     mesh.chunkX = m_chunkX;
     mesh.chunkZ = m_chunkZ;
@@ -122,7 +122,7 @@ ChunkMeshData Chunk::BuildMesh(const WorldNoise& worldNoise) const {
     // AO probes below reuse the noise evaluation of the most recently sampled
     // columns instead of recomputing it for every voxel.
     auto sampleBlock = [&](int x, int y, int z) -> BlockType {
-        return GetNeighborBlock(x, y, z, worldNoise);
+        return GetNeighborBlock(x, y, z, terrain);
     };
 
     for (int y = 0; y < CHUNK_SIZE_Y; ++y) {
