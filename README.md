@@ -206,6 +206,11 @@ The baker defaults to `assets/foliage/vox`; pass another directory as the
 first argument to bake a different pack.  It writes
 `src/world/FoliageAssets.h`, which is the only foliage file the game reads.
 
+The foliage models come from the **Voxel Foliage Asset Pack** by
+[Mango Voxel](https://mangovoxel.itch.io) and are used under that pack's terms.
+[THIRD_PARTY.md](THIRD_PARTY.md) lists every third-party asset and library with
+its source and licence.
+
 ---
 
 ## Project structure
@@ -216,6 +221,7 @@ VoxWorld/
 |-- LICENSE                     # MIT License
 |-- README.md                   # Project documentation
 |-- ARCHITECTURE.md             # Module map, invariants, QA workflow
+|-- THIRD_PARTY.md              # Third-party assets and libraries, with terms
 |-- .gitignore
 |-- assets/
 |   `-- foliage/vox/            # MagicaVoxel source models (bake input only)
@@ -276,5 +282,9 @@ VoxWorld/
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
-FastNoiseLite is licensed under the MIT License by Jordan Peck (Auburn).
+The source code is licensed under the [MIT License](LICENSE).
+
+Third-party content keeps its own terms: the foliage models are from the
+**Voxel Foliage Asset Pack** by [Mango Voxel](https://mangovoxel.itch.io), and
+FastNoiseLite is MIT by Jordan Peck (Auburn).  See
+[THIRD_PARTY.md](THIRD_PARTY.md) for the complete list.

@@ -6,6 +6,13 @@ nothing from this folder.
 
 They are checked in so the header can be regenerated from any checkout.
 
+## Source
+
+The models come from the **Voxel Foliage Asset Pack** by
+[Mango Voxel](https://mangovoxel.itch.io) —
+<https://mangovoxel.itch.io/voxelfoliage>.  See [THIRD_PARTY.md](../THIRD_PARTY.md)
+for the full list of third-party assets and their terms.
+
 ## Layout
 
 ```text
