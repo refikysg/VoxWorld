@@ -257,14 +257,14 @@ float4 main(PSInput input) : SV_TARGET {
     float3 fill = lerp(skyColor * 0.10, skyColor * 0.16, skyExposure) *
                   skylightFactor;
 
-    // Deep caves have no sky light at all.  A faint, cool "stone glow" keeps
-    // their shadows blue-grey while the warm braziers carve out the shapes.
-    float3 caveAmbient = float3(0.045, 0.052, 0.070) * (1.0 - skylightFactor);
-    caveAmbient *= (1.0 + padding * 0.55);
+    // Underground cells get no sky light at all.  A faint, cool "stone glow"
+    // keeps their shadows blue-grey while the warm torch carves out shapes.
+    float3 undergroundAmbient = float3(0.045, 0.052, 0.070) * (1.0 - skylightFactor);
+    undergroundAmbient *= (1.0 + padding * 0.55);
 
     // AO multiplies everything: crevices read as contact shadow.
     float3 total = (directSun + ambient * faceShade + fill) * input.ao +
-                   caveAmbient;
+                   undergroundAmbient;
 
     // ---- Procedural point lights -----------------------------------------
     for (int i = 0; i < lightCount; ++i) {

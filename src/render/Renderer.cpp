@@ -624,8 +624,7 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     cb.padding2     = XMFLOAT3(night, m_timeOfDay, twilight);
 
     if (m_underground) {
-        // Close, cold fog gives long cave corridors and dungeon halls depth
-        // and hides their far end in darkness.
+        // Close, cold fog gives the underground depth and hides its far end.
         cb.fogStart = 10.0f;
         cb.fogEnd   = 55.0f;
         cb.fogColor = XMFLOAT4(0.015f, 0.025f, 0.040f, 1.0f);
@@ -636,8 +635,8 @@ void Renderer::BeginFrame(const Camera& camera, float dt) {
     }
 
     // In the open the handheld light is a subtle warm fill; underground it
-    // becomes the player's main light source.  Without this boost, the deep
-    // cave networks would be almost unreadable.  It also picks up a little
+    // becomes the player's main light source.  Without this boost, flying
+    // below the surface would be almost unreadable.  It also picks up a little
     // strength after sunset.
     float torchRadius    = m_underground ? 16.0f : 12.0f;
     float torchIntensity = m_underground ? 1.05f : 0.50f + night * 0.18f;
