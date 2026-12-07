@@ -15,7 +15,7 @@ on this date; `main` is clean and pushed.
 
 | Item | Value |
 |---|---|
-| Remote | `https://github.com/refikysg/VoxWorld.git` (private) |
+| Remote | `https://github.com/refikysg/VoxWorld.git` (**public** since 2026-12-07) |
 | Working branch | `main` (this handoff file is the latest commit) |
 | Tag | `v0.1.0` @ `d33e99b` (a few doc commits behind `main`; code unchanged since) |
 | Frozen old version | `legacy` @ `7e39cb8` — the pre-refactor engine with rivers, caves, dungeons and water |
@@ -173,7 +173,31 @@ Windows' "unknown publisher" dialog.  From scripts, start it with
 
 ---
 
-## 9. Voxel lighting refactor (2026-10-27 later sessions)
+## 10. Public release and licensing (2026-12-07)
+
+The repository was made **public** and the legal footing tidied before the
+flip (commit `29c462e`):
+
+- `LICENSE` keeps MIT but now names the holder, "Refik Yaşaroğlu
+  (refikysg)", instead of a bare year.
+- `THIRD_PARTY.md` gained a **Write access** clause (contributions are under
+  the MIT terms; there is no CLA) and a **history note**: the MagicaVoxel
+  *Voxel Foliage Asset Pack* (`assets/`, `FoliageAssets.h`) is still inside
+  history and on `legacy` before `a79c55f`.  It has no separate licence, so
+  do **not** redistribute a build or archive made from those revisions.  If
+  history is ever squashed or force-rewritten to shed it, update that note.
+- `README.md` and `CHANGELOG.md` reflect the same.
+
+Verified public: GitHub's public API returns the repo and its MIT LICENSE
+without auth.  Dependabot vulnerability alerts and security updates were
+turned on.  **Secret scanning / push protection is still off** — GitHub only
+allows owners to enable it from Settings → Code security (the API returned
+404).  The full history was scanned for keys and passwords before the flip and
+came back clean, so this is belt-and-braces, not a cleanup.
+
+---
+
+## 11. Voxel lighting refactor (2026-10-27 later sessions)
 
 ### What changed
 
