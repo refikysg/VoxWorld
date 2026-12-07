@@ -439,8 +439,12 @@ The current `0.1.0` / 2026-10-27 values are placeholders for the first cut.
 
 ## License
 
-The source code is licensed under the [MIT License](LICENSE).
+Copyright (c) 2026 Refik Yaşaroğlu.  The source code is licensed under the
+[MIT License](LICENSE): free to use, modify, and redistribute, including
+commercially, provided the copyright and permission notice are kept.
 
 All game art (foliage models and block textures) is generated procedurally in
 this repository, so there is no third-party art to attribute.  FastNoiseLite is
-MIT by Jordan Peck (Auburn); see [THIRD_PARTY.md](THIRD_PARTY.md).
+MIT by Jordan Peck (Auburn); see [THIRD_PARTY.md](THIRD_PARTY.md), which also
+records the terms for contributions and the provenance of the removed
+MagicaVoxel foliage pack that older revisions contain.

@@ -5,6 +5,15 @@ Version and dates are placeholders until the first tagged release; update
 
 ## [Unreleased]
 
+### Legal / licensing
+
+- `LICENSE` now names the copyright holder (Refik Yaşaroğlu) instead of a bare
+  year, so the MIT permission grant is identifiable in a public copy.
+- `THIRD_PARTY.md` gained a contributor clause and a history note: older
+  revisions (`legacy`, commits before `a79c55f`) still contain the MagicaVoxel
+  foliage pack, which the current tree replaces with procedural models and
+  which must not be redistributed from them.
+
 ### Added
 
 - Voxel lighting with the classic two-channel model: per-cell sky light and
